@@ -120,6 +120,11 @@ class CommandTests(unittest.TestCase):
             },
         )
 
+    def test_short_prefixes_still_select_slots_and_radix(self):
+        result = self.run_command("--s", "16", "--r", "2", "--json", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["paths"], [[1, 2]])
+
     def test_human_readable_output(self):
         result = self.run_command("--slots", "16", "3", "-1", "0")
 
@@ -135,6 +140,7 @@ class CommandTests(unittest.TestCase):
             ("--slots", "3", "1"),
             ("--slots", "16", "--radix", "1", "1"),
             ("--slots", "16", "1.5"),
+            ("--slots", "16", "--openfhe", "--threads", "0", "1"),
             ("--slots", "16"),
         ):
             with self.subTest(arguments=arguments):
@@ -143,3 +149,13 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("error:", result.stderr)
+
+    def test_openfhe_settings_require_openfhe(self):
+        for option, value in (
+            ("--depth", "2"), ("--scale-bits", "50"), ("--ring-dimension", "16384"), ("--threads", "4")
+        ):
+            with self.subTest(option=option):
+                result = self.run_command("--slots", "16", option, value, "1")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"{option} requires --openfhe", result.stderr)
