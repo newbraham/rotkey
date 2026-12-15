@@ -1,5 +1,10 @@
+import json
+import os
+import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -12,12 +17,16 @@ class Plan:
     operations: int
 
 
-def plan(slots: int, offsets: Iterable[int], *, radix: int | None = None) -> Plan:
-    """Plan each rotation and collect the distinct signed steps that need keys."""
+def _validate_slots(slots: int) -> None:
     if not isinstance(slots, int) or isinstance(slots, bool):
         raise TypeError("slots must be an integer")
     if slots < 2 or slots & (slots - 1):
         raise ValueError("slots must be a power of two and at least 2")
+
+
+def plan(slots: int, offsets: Iterable[int], *, radix: int | None = None) -> Plan:
+    """Plan each rotation and collect the distinct signed steps that need keys."""
+    _validate_slots(slots)
     if radix is not None:
         if not isinstance(radix, int) or isinstance(radix, bool):
             raise TypeError("radix must be an integer or None")
@@ -60,3 +69,150 @@ def plan(slots: int, offsets: Iterable[int], *, radix: int | None = None) -> Pla
         keys=tuple(sorted({step for path in paths for step in path})),
         operations=sum(map(len, paths)),
     )
+
+
+@dataclass(frozen=True)
+class MemoryEstimate:
+    """Estimated bytes for one plan's rotation keys."""
+
+    serialized_bytes: int
+    rss_bytes: int | None
+
+
+@dataclass(frozen=True)
+class OpenFHECalibration:
+    """Samples for one OpenFHE CKKS context, reusable across rotation plans."""
+
+    slots: int
+    depth: int
+    scale_bits: int
+    ring_dimension: int
+    first_serialized_bytes: int
+    first_rss_bytes: int | None
+    additional_serialized_bytes: int | None
+    additional_rss_bytes: int | None
+    threads: int | None = None
+
+    def estimate(self, plan: Plan) -> MemoryEstimate:
+        """Estimate rotation-key bytes from the number of distinct keys."""
+        if plan.slots != self.slots:
+            raise ValueError(f"plan uses {plan.slots} slots, calibration uses {self.slots}")
+
+        count = len(set(plan.keys))
+        if count == 0:
+            return MemoryEstimate(0, 0)
+        if count == 1:
+            return MemoryEstimate(self.first_serialized_bytes, self.first_rss_bytes)
+        if self.additional_serialized_bytes is None:
+            raise ValueError("calibration has only one rotation-key sample")
+
+        serialized = self.first_serialized_bytes + (count - 1) * self.additional_serialized_bytes
+        rss = None
+        if self.first_rss_bytes is not None and self.additional_rss_bytes is not None:
+            rss = self.first_rss_bytes + (count - 1) * self.additional_rss_bytes
+        return MemoryEstimate(serialized, rss)
+
+
+def _thread_count(threads: int | None) -> int:
+    if threads is not None:
+        if not isinstance(threads, int) or isinstance(threads, bool):
+            raise TypeError("threads must be an integer or None")
+        if threads < 1:
+            raise ValueError("threads must be at least 1")
+    else:
+        setting = os.environ.get("OMP_NUM_THREADS", "").split(",")[0].strip()
+        if setting.isdecimal() and int(setting) > 0:
+            threads = int(setting)
+        else:
+            try:
+                threads = len(os.sched_getaffinity(0))
+            except (AttributeError, OSError):
+                threads = os.cpu_count() or 1
+    limit = os.environ.get("OMP_THREAD_LIMIT", "").strip()
+    return min(threads, int(limit)) if limit.isdecimal() and int(limit) > 0 else threads
+
+
+def calibrate_openfhe(
+    slots: int,
+    *,
+    depth: int = 2,
+    scale_bits: int = 50,
+    ring_dimension: int | None = None,
+    threads: int | None = None,
+) -> OpenFHECalibration:
+    """Measure whole batches in separate processes using the optional OpenFHE bindings."""
+    _validate_slots(slots)
+    for name, value, minimum in (("depth", depth, 0), ("scale_bits", scale_bits, 1)):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError(f"{name} must be an integer")
+        if value < minimum:
+            raise ValueError(f"{name} must be at least {minimum}")
+    if ring_dimension is not None:
+        if not isinstance(ring_dimension, int) or isinstance(ring_dimension, bool):
+            raise TypeError("ring_dimension must be an integer or None")
+        if ring_dimension < 2 * slots or ring_dimension & (ring_dimension - 1):
+            raise ValueError("ring_dimension must be a power of two and at least twice slots")
+
+    width = _thread_count(threads)
+    env = None if threads is None else dict(os.environ, OMP_NUM_THREADS=str(threads))
+    counts = {1, 2}
+
+    worker = Path(__file__).with_name("_openfhe_worker.py")
+    arguments = [str(slots), str(depth), str(scale_bits)]
+    if ring_dimension is not None:
+        arguments.append(str(ring_dimension))
+
+    sizes = {}
+    rss = {}
+    parameters = {}
+    for count in sorted({min(n, slots - 1) for n in counts}):
+        command = [sys.executable, str(worker), str(count), *arguments]
+        sample = _measure_batch(command, env)
+        size = sample.pop("serialized_bytes")
+        growth = sample.pop("rss_bytes")
+        if parameters and parameters != sample:
+            raise RuntimeError("OpenFHE context parameters changed between batches")
+        parameters = sample
+        if size is None or size <= 0:
+            raise RuntimeError("OpenFHE produced an empty rotation-key serialization")
+        sizes[count] = size
+        if count == 2 and size <= sizes[1]:
+            raise RuntimeError("OpenFHE serialization did not grow after adding a rotation key")
+        if growth is not None and growth > 0:
+            rss[count] = growth
+
+    additional_rss = None
+    if 1 in rss and 2 in rss and rss[2] > rss[1]:
+        additional_rss = rss[2] - rss[1]
+    return OpenFHECalibration(
+        **parameters,
+        first_serialized_bytes=sizes[1],
+        first_rss_bytes=rss.get(1),
+        additional_serialized_bytes=sizes[2] - sizes[1] if 2 in sizes else None,
+        additional_rss_bytes=additional_rss,
+        threads=width,
+    )
+
+
+def _measure_batch(command: list[str], env: dict[str, str] | None) -> dict[str, int | None]:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, env=env)
+    except OSError as error:
+        raise RuntimeError(f"could not start the OpenFHE calibration process: {error}") from error
+    if result.returncode:
+        error = result.stderr.strip() or f"worker exited with status {result.returncode}"
+        raise RuntimeError(f"OpenFHE calibration failed: {error}")
+
+    try:
+        sample = json.loads(result.stdout)
+        fields = {"slots", "depth", "scale_bits", "ring_dimension", "serialized_bytes", "rss_bytes"}
+        if not isinstance(sample, dict) or sample.keys() != fields:
+            raise ValueError
+        for key, value in sample.items():
+            if value is None and key in ("serialized_bytes", "rss_bytes"):
+                continue
+            if type(value) is not int:
+                raise ValueError
+        return sample
+    except ValueError as error:
+        raise RuntimeError("OpenFHE calibration process returned invalid measurements") from error
