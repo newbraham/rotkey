@@ -22,6 +22,82 @@ Add `--json` for machine-readable output. Each entry in `paths` corresponds
 to the entry at the same position in `offsets`, including repeated requests.
 Use `keys` for the set of logical shifts to generate in your backend.
 
+## Choose keys under a memory budget
+
+Use `rotkey optimize` when you know the shifts and how often you need them.
+Give each shift an `offset` and a positive integer `frequency` in a
+[JSON array](examples/rotations.json).
+
+```sh
+rotkey optimize --slots 16 --threads 1 --memory-budget 11MiB --workload examples/rotations.json
+```
+
+With 11 MiB available, rotkey keeps keys for `-1`, `1`, and `3`. It handles
+the less frequent shift by `2` with two calls, first `3` and then `-1`.
+
+| Plan | Keys | Estimated RSS growth | Weighted rotation calls |
+| --- | ---: | ---: | ---: |
+| Direct | 4 | 14 MiB | 51 |
+| Base 2 | 3 | 11 MiB | 92 |
+| Optimized | 3 | 11 MiB | 54 |
+
+The CLI accepts whole bytes or an integer with `B`, `KiB`, `MiB`, or `GiB`.
+Add `--json` to inspect the plan and search method. In Python, pass the
+budget in bytes. If you omit `frequencies`, each request counts once.
+
+```python
+from rotkey import optimize
+
+result = optimize(
+    16, [1, 2, 3, -1, 19, 16],
+    frequencies=[5, 3, 40, 2, 1, 8],
+    memory_budget=11 * 1024**2,
+    threads=1,
+)
+if result.feasible:
+    print(result.plan.keys, result.plan.paths)
+    print(result.weighted_operations, result.margin_bytes)
+else:
+    print(result.estimate.rss_bytes, result.shortfall_bytes)
+```
+
+Both optimizers accept the [CKKS settings](#estimate-rotation-key-memory-without-openfhe)
+below. The budget covers the estimated increase in resident memory (RSS)
+after generating the rotation keys in one batch. Leave room for estimation
+error, context setup, temporary allocations, ciphertexts, and masks.
+
+See [how rotkey counts calls and selects keys](docs/optimization.md#weighted-rotation-calls)
+for the search limits and examples with convolutions and matrices.
+
+## Plan packing and shared rotations together
+
+Use `rotkey joint` when you know which inputs contribute to each output.
+In the [example workload](examples/joint.json), `shape` gives the rows
+and columns. Each stage lists `[destination, source]` pairs for one input
+ciphertext. Number the elements in row-major order, starting at zero.
+
+```sh
+rotkey joint --slots 8 --threads 1 --memory-budget 8MiB --workload examples/joint.json --json
+```
+
+The planner starts the two rows at slots 0 and 4. One rotation by 4 slots
+handles all four transfers. Both rows use the same key.
+
+```python
+from rotkey.joint import optimize_joint
+
+edges = [(0, 3), (3, 0), (1, 4), (4, 1)]
+joint = optimize_joint(8, (2, 3), [edges], memory_budget=8 * 1024**2, threads=1)
+assert joint.layout == (0, 1, 2, 4, 5, 6)
+assert joint.operations == 1
+assert joint.keys == (4,)
+```
+
+Pack element `i` into `joint.layout[i]` before encryption. Each stage can
+reuse intermediate rotations of its own input. All stages share the layout
+and keys. See [shared rotations and masks](docs/optimization.md#shared-rotations-and-masks)
+for the cost model and a complete OpenFHE example.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh
@@ -219,8 +295,9 @@ positive in 32,768 slots.
   nonzero digit contributions, lowest place first, and restores the sign.
   For example, in 32 slots, a shift of -11 in base 4 uses -3 and -8.
 - Each step costs one rotation. Keys are reusable across requests. The
-  model counts each request independently and assumes no shared partial
-  results. The sign convention follows the input shifts.
+  `plan` and `optimize` APIs count each request independently. The joint
+  planner shares work within each input stage. The sign convention follows
+  the input shifts.
 
 Each plan describes a single rotation period and key context. A radix plan
 can use more keys than a direct plan on a sparse workload. Compare both
