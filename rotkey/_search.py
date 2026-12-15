@@ -8,6 +8,10 @@ _MAX_EDGES = 1_000_000
 MAX_STEPS = 1_000_000
 
 
+class StepLimitError(ValueError):
+    """The decomposed plan exceeds the explicit step limit."""
+
+
 def _shortest(slots, weights, keys, limit=float("inf")):
     previous = {0: 0}
     queue = deque([(0, 0)])
@@ -377,7 +381,7 @@ def search(
     if result is not None:
         return result, "heuristic"
     if best is None:
-        raise ValueError("plan exceeds one million explicit steps. Increase the memory budget")
+        raise StepLimitError("plan exceeds one million explicit steps. Increase the memory budget")
     expanded = {
         s: tuple(k for k, count in path.items() for _ in range(count))
         for s, path in best_paths.items()
