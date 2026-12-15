@@ -1,35 +1,112 @@
 import argparse
 import json
+import re
+import sys
 from dataclasses import asdict
+from pathlib import Path
 
-from rotkey import calibrate_openfhe, estimate_ckks, plan
+from rotkey import Optimization, calibrate_openfhe, estimate_ckks, optimize, plan
+from rotkey._search import MAX_STEPS
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        prog="rotkey",
-        description="Plan rotation keys for CKKS slot rotations.",
-    )
+def _options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--slots", "--s", required=True, type=int, help="number of slots")
-    parser.add_argument("--radix", "--r", type=int, help="base for decomposing rotations")
-    parser.add_argument("--json", action="store_true", help="emit the plan as JSON")
-    backend = parser.add_mutually_exclusive_group()
-    backend.add_argument("--openfhe", action="store_true", help="estimate rotation-key bytes with OpenFHE")
-    backend.add_argument("--analytical", action="store_true", help="estimate rotation-key bytes without OpenFHE")
     parser.add_argument("--depth", type=int, help="CKKS multiplicative depth (default: 2)")
     parser.add_argument("--scale-bits", type=int, help="CKKS scaling modulus size (default: 50)")
     parser.add_argument("--ring-dimension", type=int, help="CKKS ring dimension (default: automatic)")
     parser.add_argument("--threads", type=int, help="OpenMP threads for the memory estimate")
+    parser.add_argument("--json", action="store_true", help="emit the result as JSON")
+
+
+def _budget(value: str) -> int:
+    match = re.fullmatch(r"([0-9]+)(B|KiB|MiB|GiB)?", value)
+    if not match:
+        raise argparse.ArgumentTypeError("use a whole number of bytes or a size such as 512MiB")
+    units = {None: 1, "B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+    return int(match[1]) * units[match[2]]
+
+
+def _optimize(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="rotkey optimize",
+        description="Choose rotation keys under an estimated RSS budget after key generation.",
+    )
+    _options(parser)
+    parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
+    parser.add_argument("--workload", type=Path, required=True, help="JSON array of offset and frequency pairs")
+    args = parser.parse_args(argv)
+    try:
+        rows = json.loads(args.workload.read_text(encoding="utf-8"))
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("workload must be a nonempty JSON array")
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict) or row.keys() != {"offset", "frequency"}:
+                raise ValueError(f"workload row {i + 1} must contain exactly offset and frequency")
+        result = optimize(
+            args.slots, (r["offset"] for r in rows),
+            frequencies=(r["frequency"] for r in rows),
+            memory_budget=args.memory_budget,
+            **_settings(args),
+        )
+        if result.plan and result.plan.operations > MAX_STEPS:
+            parser.error("output exceeds one million steps. Combine repeated rows into frequencies")
+        _print_optimization(result, args.json)
+    except (OSError, ValueError, TypeError) as error:
+        parser.error(str(error))
+    if not result.feasible:
+        raise SystemExit(1)
+
+
+def _print_optimization(result: Optimization, as_json: bool) -> None:
+    if as_json:
+        output = asdict(result)
+        output.update(
+            feasible=result.feasible,
+            margin_bytes=result.margin_bytes,
+            shortfall_bytes=result.shortfall_bytes,
+        )
+        print(json.dumps(output))
+    elif result.plan is not None:
+        print(f"Search: {result.method}")
+        print(f"Weighted operations: {result.weighted_operations}")
+        print(f"Estimated RSS growth: {result.estimate.rss_bytes} bytes")
+        print(f"Budget remaining: {result.margin_bytes} bytes")
+        print("Keys:", ", ".join(map(str, result.plan.keys)) or "none")
+        for offset, freq, path in zip(result.plan.offsets, result.frequencies, result.plan.paths):
+            steps = " -> ".join(map(str, path)) or "identity"
+            print(f"{offset} (x{freq}): {steps}")
+    else:
+        print(f"No feasible plan. Minimum estimated RSS growth: {result.estimate.rss_bytes} bytes")
+        print(f"Budget shortfall: {result.shortfall_bytes} bytes")
+
+
+def _settings(args: argparse.Namespace) -> dict[str, int]:
+    names = ("depth", "scale_bits", "ring_dimension", "threads")
+    return {name: getattr(args, name) for name in names if getattr(args, name) is not None}
+
+
+def main() -> None:
+    if sys.argv[1:2] == ["optimize"]:
+        _optimize(sys.argv[2:])
+        return
+
+    parser = argparse.ArgumentParser(
+        prog="rotkey",
+        description="Plan rotation keys for CKKS slot rotations.",
+        epilog="For memory budgets, see rotkey optimize --help.",
+    )
+    _options(parser)
+    parser.add_argument("--radix", "--r", type=int, help="base for decomposing rotations")
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--openfhe", action="store_true", help="estimate rotation-key bytes with OpenFHE")
+    backend.add_argument("--analytical", action="store_true", help="estimate rotation-key bytes without OpenFHE")
     parser.add_argument("offsets", nargs="+", type=int, help="signed rotation offsets")
     args = parser.parse_intermixed_args()
 
-    settings = {}
-    for parameter in ("depth", "scale_bits", "ring_dimension", "threads"):
-        value = getattr(args, parameter)
-        if value is not None:
-            if not (args.openfhe or args.analytical):
-                parser.error(f"--{parameter.replace('_', '-')} requires --openfhe or --analytical")
-            settings[parameter] = value
+    settings = _settings(args)
+    if settings and not (args.openfhe or args.analytical):
+        option = next(iter(settings)).replace("_", "-")
+        parser.error(f"--{option} requires --openfhe or --analytical")
 
     memory = None
     try:
