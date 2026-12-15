@@ -22,6 +22,146 @@ Add `--json` for machine-readable output. Each entry in `paths` corresponds
 to the entry at the same position in `offsets`, including repeated requests.
 Use `keys` for the set of logical shifts to generate in your backend.
 
+## Estimate rotation-key memory without OpenFHE
+
+```sh
+rotkey --slots 16 --analytical --threads 4 --json 1 2 3 -1 3 16
+```
+
+```python
+from rotkey import estimate_ckks, plan
+
+estimate = estimate_ckks(plan(16, [1, 2, 3, -1, 3, 16]), threads=4)
+print(estimate.coefficient_bytes, estimate.rss_bytes)
+```
+
+`--analytical` uses the default 64-bit CKKS profile in OpenFHE 1.6.1
+with HYBRID key switching and FLEXIBLEAUTOEXT scaling. It computes the
+estimates with Python's standard library. Use one of
+`--analytical` or `--openfhe`. Both accept `--depth`, `--scale-bits`,
+`--ring-dimension`, and `--threads`. The analytical profile accepts
+14 to 59 scaling bits and limits the modulus bound to 3523 bits.
+If half the automatic ring dimension is smaller than the slot count,
+set `--ring-dimension` to a power of two between twice the slot count
+and `2**30`. OpenFHE may reject a configuration that the model can size,
+especially at low scales. Verify security parameters with your actual
+CKKS context.
+
+JSON reports the CKKS parameters under `memory.parameters` and the two
+estimates under `memory`.
+
+- `coefficient_bytes` approximates storage from the raw coefficients of
+  two polynomials per HYBRID digit, each with `q_limbs + p_limbs` limbs and
+  eight bytes per coefficient. It omits headers and other serialization
+  overhead. The calibrated backend reports binary `serialized_bytes`.
+  Rotkey reconstructs the first digit using OpenFHE's prime selection
+  rules when the nominal digit size plus the four-bit margin is a multiple
+  of 60 or the digit contains more than one scaling prime. Small differences
+  between nominal sizes and actual primes can accumulate across a digit and
+  change `p_limbs`. The estimate can differ from OpenFHE when another digit
+  has a larger modulus product. The prime search costs extra time on the
+  first call, and the model caches up to 64 results per process.
+- `rss_bytes` estimates the change in resident memory across one call to
+  generate rotation keys. An empty batch adds zero bytes. The model adds
+  a permuted secret in Q, an extension and an error in QP, and three
+  scratch limbs per concurrent key. It budgets one 32-bit permutation
+  map per additional key worker. When the batch contains a single key,
+  each additional concurrent digit needs an error polynomial in QP and
+  two scratch limbs. The model assumes static scheduling and estimates
+  how many pages the active workers reuse from the `a * s` temporary
+  in `KeyGen`.
+  Empirical allowances from OpenFHE 1.6.1 on Linux x86-64 with glibc add
+  128 KiB per batch and 20 KiB per additional key or digit worker. The model
+  adds 16 KiB for each extension worker beyond the number of Q limbs.
+  Actual RSS growth can exceed the estimate and depends on the build and
+  allocator. Measure peak memory separately.
+
+The model follows the OpenFHE 1.6.1
+[HYBRID key layout](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/pke/lib/keyswitch/keyswitch-hybrid.cpp),
+[key generation](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/pke/lib/schemebase/base-pke.cpp#L45-L95),
+[rotation-key generation](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/pke/lib/schemebase/base-leveledshe.cpp#L336-L378),
+[RNS precomputation](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/pke/lib/schemerns/rns-cryptoparameters.cpp),
+[CKKS prime selection](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/pke/lib/scheme/ckksrns/ckksrns-parametergeneration.cpp#L422-L535),
+[default digit schedule](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/pke/include/scheme/scheme-utils.h),
+and [ring dimension table](https://github.com/openfheorg/openfhe-development/blob/v1.6.1/src/core/lib/lattice/stdlatticeparms.cpp).
+The 64-bit Miller-Rabin test uses the first twelve prime bases
+as established by [Sorenson and Webster](https://arxiv.org/abs/1509.00864).
+
+## Estimate rotation-key memory with OpenFHE
+
+Install compatible OpenFHE Python bindings in the same virtual environment
+as rotkey. For example, the following uses the OpenFHE wheel for CPython
+3.13 on Ubuntu 24.04 x86-64. For other Python versions and platforms, see
+the [OpenFHE Python package](https://pypi.org/project/openfhe/) for available
+wheels. The planner works without OpenFHE.
+
+```sh
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install . openfhe==1.6.1.1.24.4
+rotkey --slots 16 --openfhe --threads 4 --radix 2 --json 1 2 3 -1 3 16
+```
+
+Use `--depth`, `--scale-bits`, and `--ring-dimension` to match your CKKS
+parameters. The defaults are multiplicative depth 2, a 50-bit scaling
+modulus, and an OpenFHE-selected ring dimension under its default security
+settings. The ring dimension must support at least twice the slot count.
+The CLI shows the actual ring dimension. JSON includes it and the other
+parameters under `memory.parameters`, with `serialized_bytes` and
+`rss_bytes` under `memory`.
+
+```python
+from rotkey import calibrate_openfhe, plan
+
+offsets = [1, 2, 3, -1, 3, 16]
+calibration = calibrate_openfhe(16, threads=4)
+for radix in (None, 2):
+    estimate = calibration.estimate(plan(16, offsets, radix=radix))
+    print(radix, estimate.serialized_bytes, estimate.rss_bytes)
+```
+
+Set `--threads` or `threads=` to match the OpenMP thread count in your
+application. The option changes only the calibration processes. By default,
+rotkey uses the first value of `OMP_NUM_THREADS`, then falls back to CPU
+affinity or the CPU count. The reported `threads` value respects
+`OMP_THREAD_LIMIT`. It estimates how many threads OpenFHE can use.
+
+Rotkey assumes one `EvalRotateKeyGen` call for all distinct keys. Each
+sample runs in a fresh process with an ephemeral key pair. The processes
+run one at a time. Rotkey serializes the one-key and two-key batches in
+binary format for a single key tag. It adds the size difference for each
+extra key. Two slots need only the first sample. Identity rotations need
+no keys and add zero bytes.
+
+On Linux, rotkey measures the change in resident memory (RSS) across the
+key generation call. Parallel workers can use extra memory, so rotkey also
+samples batches of `threads` and `threads + 4` keys for 2 to 16 threads.
+It skips duplicate sizes and caps each batch at `slots - 1` keys. Four
+threads and 16 slots cost four processes with 1, 2, 4, and 8 keys.
+
+The RSS estimate interpolates linearly between samples in
+`calibration.rss_samples`. For larger batches, rotkey extends the last
+segment only if both samples cover at least one key per thread. Above 16
+threads, rotkey samples up to 16 keys and reports RSS as unavailable for
+larger batches. Unavailable estimates appear as `None` in Python or `null`
+in JSON. RSS depends on the allocator and OpenFHE build. It excludes
+context setup and does not measure peak memory.
+
+On Linux, compare estimates with measurements for all 16 shifts on an
+encrypted 16-slot vector. Run each plan in a fresh process with the same
+thread count.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python examples/measure_openfhe.py
+python examples/measure_openfhe.py --radix 2
+```
+
+The example checks the generated key indices, decrypts each rotation and
+compares it with the expected shift. It times key generation and rotation
+calls separately. The process peak through key generation includes imports
+and context setup. The RSS delta covers only rotation-key generation.
+
 ## Compare rotation keys for matrix multiplication
 
 Jiang et al. pack a square matrix of side `d` into `d²` slots in row-major
@@ -51,8 +191,20 @@ for base in (None, 2, 4, 8, 16):
 | Base 8 | 53 | 849 |
 | Base 16 | 79 | 713 |
 
-These are rotkey's counts for the 381 requests. A full matrix product can
-use the same shift on multiple ciphertexts. The rotation period also matters.
+To estimate memory for the same shifts, reuse one calibration. These
+16,384 slots require a ring dimension of at least 32,768.
+
+```python
+from rotkey import calibrate_openfhe
+
+calibration = calibrate_openfhe(d * d, ring_dimension=32768)
+for base in (None, 2, 4, 8, 16):
+    result = plan(d * d, offsets, radix=base)
+    print(base, calibration.estimate(result))
+```
+
+The table counts each shift once. A full matrix product can use the same
+shift on multiple ciphertexts. The rotation period also matters.
 For example, a shift of 16,256 wraps to -128 in 16,384 slots but stays
 positive in 32,768 slots.
 
@@ -70,16 +222,18 @@ positive in 32,768 slots.
   model counts each request independently and assumes no shared partial
   results. The sign convention follows the input shifts.
 
-Version 0.1 produces a plan for a single rotation period and key context.
-It does not generate cryptographic material, select security parameters,
-or predict memory, execution time or precision. A radix plan can use more
-keys than a direct plan on a sparse workload. Compare both before choosing.
+Each plan describes a single rotation period and key context. A radix plan
+can use more keys than a direct plan on a sparse workload. Compare both
+before choosing.
 
 ## Tests
 
 ```sh
 python -m unittest discover -v
 ```
+
+To include the OpenFHE smoke tests in an environment with compatible bindings,
+run `ROTKEY_TEST_OPENFHE=1 OMP_NUM_THREADS=1 python -m unittest discover -v`.
 
 ## License
 
