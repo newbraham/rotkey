@@ -127,6 +127,47 @@ def _leading_digit_p_limbs(ring: int, depth: int, scale_bits: int, digit_limbs: 
     return _ceil_div(digit.bit_length() + 4, 60)
 
 
+def _rss_growth_bytes(
+    coefficient_bytes: int,
+    limb_bytes: int,
+    q_limbs: int,
+    qp_limbs: int,
+    digits: int,
+    threads: int,
+    key_count: int,
+) -> int:
+    if key_count == 0:
+        return 0
+
+    key_workers = min(key_count, threads)
+    # Model static scheduling of the Q-limb a*s temporary from KeyGen.
+    if key_count == 1:
+        reused_limbs = q_limbs
+        digit_workers = min(digits, threads)
+        extension_workers = min(qp_limbs, threads)
+    else:
+        limbs_per_thread, extra_limbs = divmod(q_limbs, threads)
+        reused_limbs = key_workers * limbs_per_thread + min(extra_limbs, key_workers)
+        digit_workers = 1
+        extension_workers = key_workers
+
+    # A permuted secret, an extension, an error, and three scratch limbs per key.
+    temporary_limbs = key_workers * (q_limbs + 2 * qp_limbs + 3)
+    temporary_limbs += (digit_workers - 1) * (qp_limbs + 2)
+    # Each permutation map uses 32-bit entries. One map's worth is offset per batch.
+    permutation_bytes = (key_workers - 1) * (limb_bytes // 2)
+
+    # Empirical allowances from Linux x86-64 with glibc and OpenFHE 1.6.1.
+    overhead_kib = 128 + 20 * (key_workers + digit_workers - 2)
+    overhead_kib += 16 * max(0, extension_workers - q_limbs)
+    return (
+        coefficient_bytes
+        + (temporary_limbs - reused_limbs) * limb_bytes
+        + permutation_bytes
+        + overhead_kib * 1024
+    )
+
+
 def estimate_ckks(
     plan: Plan,
     *,
@@ -183,14 +224,9 @@ def estimate_ckks(
     limb_bytes = ring_dimension * 8
     qp_limbs = q_limbs + p_limbs
     coefficient_bytes = 2 * digits * qp_limbs * limb_bytes * count
-    workers = min(count, width)
-    # Per active key, model a transformed secret in Q, an extension and an error in QP.
-    rss_bytes = coefficient_bytes + workers * limb_bytes * (q_limbs + 2 * qp_limbs)
-    if width > 1:
-        # A converted limb, a 32-bit index map and an arithmetic limb.
-        rss_bytes += workers * (2 * limb_bytes + ring_dimension * 4)
-        if count == 1:
-            rss_bytes += limb_bytes * qp_limbs * (min(width, digits) - 1)
+    rss_bytes = _rss_growth_bytes(
+        coefficient_bytes, limb_bytes, q_limbs, qp_limbs, digits, width, count
+    )
 
     return CKKSEstimate(
         coefficient_bytes=coefficient_bytes,
