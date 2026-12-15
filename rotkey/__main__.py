@@ -7,6 +7,7 @@ from pathlib import Path
 
 from rotkey import Optimization, calibrate_openfhe, estimate_ckks, optimize, plan
 from rotkey._search import MAX_STEPS
+from rotkey.joint import optimize_joint
 
 
 def _options(parser: argparse.ArgumentParser) -> None:
@@ -80,6 +81,59 @@ def _print_optimization(result: Optimization, as_json: bool) -> None:
         print(f"Budget shortfall: {result.shortfall_bytes} bytes")
 
 
+def _joint(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="rotkey joint",
+        description="Choose a packing layout and shared rotation keys under an estimated RSS budget.",
+    )
+    _options(parser)
+    parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
+    parser.add_argument(
+        "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
+    )
+    args = parser.parse_args(argv)
+    try:
+        workload = json.loads(args.workload.read_text(encoding="utf-8"))
+        if not isinstance(workload, dict) or workload.keys() not in (
+            {"shape", "stages"}, {"shape", "stages", "layouts"},
+        ):
+            raise ValueError("workload must be a JSON object with shape, stages, and optional layouts")
+        shape = workload["shape"]
+        if not isinstance(shape, list) or len(shape) != 2:
+            raise ValueError("shape must be a JSON array of [rows, cols]")
+        stages = workload["stages"]
+        if not isinstance(stages, list):
+            raise ValueError("stages must be a JSON array")
+        for index, stage in enumerate(stages, 1):
+            if not isinstance(stage, list) or any(
+                not isinstance(edge, list) or len(edge) != 2 for edge in stage
+            ):
+                raise ValueError(f"stage {index} must be a JSON array of [destination, source] pairs")
+        layouts = workload.get("layouts")
+        if "layouts" in workload and (
+            not isinstance(layouts, list) or any(not isinstance(layout, list) for layout in layouts)
+        ):
+            raise ValueError("layouts must be a JSON array of slot mapping arrays")
+        result = optimize_joint(
+            args.slots, tuple(shape), stages, memory_budget=args.memory_budget,
+            layouts=layouts, **_settings(args),
+        )
+    except (OSError, ValueError, TypeError) as error:
+        parser.error(str(error))
+
+    if args.json:
+        print(json.dumps(asdict(result)))
+        return
+
+    print("Layout:", ", ".join(map(str, result.layout)))
+    print("Keys:", ", ".join(map(str, result.keys)) or "none")
+    print(f"Operations: {result.operations}")
+    for index, stage in enumerate(result.stages, 1):
+        print(f"Stage {index} offsets:", ", ".join(map(str, stage.offsets)))
+        for offset, parent, key in stage.steps:
+            print(f"  {parent} -> {offset} using key {key}")
+
+
 def _settings(args: argparse.Namespace) -> dict[str, int]:
     names = ("depth", "scale_bits", "ring_dimension", "threads")
     return {name: getattr(args, name) for name in names if getattr(args, name) is not None}
@@ -89,11 +143,14 @@ def main() -> None:
     if sys.argv[1:2] == ["optimize"]:
         _optimize(sys.argv[2:])
         return
+    if sys.argv[1:2] == ["joint"]:
+        _joint(sys.argv[2:])
+        return
 
     parser = argparse.ArgumentParser(
         prog="rotkey",
         description="Plan rotation keys for CKKS slot rotations.",
-        epilog="For memory budgets, see rotkey optimize --help.",
+        epilog="For memory budgets, see rotkey optimize --help or rotkey joint --help.",
     )
     _options(parser)
     parser.add_argument("--radix", "--r", type=int, help="base for decomposing rotations")
