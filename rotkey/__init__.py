@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
@@ -9,11 +10,13 @@ from pathlib import Path
 
 from rotkey._ckks import (
     CKKSEstimate,
+    _estimate_for_keys,
     _thread_count,
     _validate_ckks_parameters,
     _validate_slots,
     estimate_ckks,
 )
+from rotkey import _search
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,87 @@ def plan(slots: int, offsets: Iterable[int], *, radix: int | None = None) -> Pla
         keys=tuple(sorted({step for path in paths for step in path})),
         operations=sum(map(len, paths)),
     )
+
+
+@dataclass(frozen=True)
+class Optimization:
+    """Plan under a post-keygen RSS budget, or the minimum estimate if infeasible."""
+
+    plan: Plan | None
+    frequencies: tuple[int, ...]
+    weighted_operations: int | None
+    estimate: CKKSEstimate
+    memory_budget: int
+    method: str
+
+    @property
+    def feasible(self) -> bool:
+        return self.plan is not None
+
+    @property
+    def margin_bytes(self) -> int:
+        return self.memory_budget - self.estimate.rss_bytes
+
+    @property
+    def shortfall_bytes(self) -> int:
+        return max(0, -self.margin_bytes)
+
+
+def optimize(
+    slots: int,
+    offsets: Iterable[int],
+    *,
+    memory_budget: int,
+    frequencies: Iterable[int] | None = None,
+    depth: int = 2,
+    scale_bits: int = 50,
+    ring_dimension: int | None = None,
+    threads: int | None = None,
+) -> Optimization:
+    """Minimize frequency-weighted rotation calls under an estimated RSS budget in bytes."""
+    if type(memory_budget) is not int:
+        raise TypeError("memory_budget must be an integer number of bytes")
+    if memory_budget < 0:
+        raise ValueError("memory_budget must be nonnegative")
+    direct = plan(slots, offsets)
+    counts = (1,) * len(direct.offsets) if frequencies is None else tuple(frequencies)
+    if len(counts) != len(direct.offsets):
+        raise ValueError("provide one frequency per offset")
+    if any(type(n) is not int for n in counts):
+        raise TypeError("frequencies must be integers")
+    if any(n < 1 for n in counts):
+        raise ValueError("frequencies must be positive")
+
+    def estimate(count: int) -> CKKSEstimate:
+        return _estimate_for_keys(slots, count, depth, scale_bits, ring_dimension, threads)
+
+    size = estimate(len(direct.keys))
+    if size.rss_bytes <= memory_budget:
+        cost = sum(n for path, n in zip(direct.paths, counts) if path)
+        return Optimization(direct, counts, cost, size, memory_budget, "direct")
+
+    minimum = estimate(1)
+    if minimum.rss_bytes > memory_budget:
+        return Optimization(None, counts, None, minimum, memory_budget, "infeasible")
+
+    capacity, upper = 1, len(direct.keys)
+    while upper - capacity > 1:
+        middle = (capacity + upper) // 2
+        if estimate(middle).rss_bytes <= memory_budget:
+            capacity = middle
+        else:
+            upper = middle
+
+    weights = Counter()
+    for path, count in zip(direct.paths, counts):
+        if path:
+            weights[path[0]] += count
+    routes, method = _search.search(slots, weights, capacity)
+    paths = tuple(routes[path[0]] if path else () for path in direct.paths)
+    keys = tuple(sorted({k for route in routes.values() for k in route}))
+    result = Plan(slots, None, direct.offsets, paths, keys, sum(map(len, paths)))
+    cost = sum(weights[shift] * len(route) for shift, route in routes.items())
+    return Optimization(result, counts, cost, estimate(len(keys)), memory_budget, method)
 
 
 @dataclass(frozen=True)
