@@ -6,6 +6,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from rotkey._ckks import (
+    CKKSEstimate,
+    _thread_count,
+    _validate_ckks_parameters,
+    _validate_slots,
+    estimate_ckks,
+)
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -15,13 +23,6 @@ class Plan:
     paths: tuple[tuple[int, ...], ...]
     keys: tuple[int, ...]
     operations: int
-
-
-def _validate_slots(slots: int) -> None:
-    if not isinstance(slots, int) or isinstance(slots, bool):
-        raise TypeError("slots must be an integer")
-    if slots < 2 or slots & (slots - 1):
-        raise ValueError("slots must be a power of two and at least 2")
 
 
 def plan(slots: int, offsets: Iterable[int], *, radix: int | None = None) -> Plan:
@@ -113,25 +114,6 @@ class OpenFHECalibration:
         return MemoryEstimate(serialized, rss)
 
 
-def _thread_count(threads: int | None) -> int:
-    if threads is not None:
-        if not isinstance(threads, int) or isinstance(threads, bool):
-            raise TypeError("threads must be an integer or None")
-        if threads < 1:
-            raise ValueError("threads must be at least 1")
-    else:
-        setting = os.environ.get("OMP_NUM_THREADS", "").split(",")[0].strip()
-        if setting.isdecimal() and int(setting) > 0:
-            threads = int(setting)
-        else:
-            try:
-                threads = len(os.sched_getaffinity(0))
-            except (AttributeError, OSError):
-                threads = os.cpu_count() or 1
-    limit = os.environ.get("OMP_THREAD_LIMIT", "").strip()
-    return min(threads, int(limit)) if limit.isdecimal() and int(limit) > 0 else threads
-
-
 def calibrate_openfhe(
     slots: int,
     *,
@@ -141,18 +123,7 @@ def calibrate_openfhe(
     threads: int | None = None,
 ) -> OpenFHECalibration:
     """Measure whole batches in separate processes using the optional OpenFHE bindings."""
-    _validate_slots(slots)
-    for name, value, minimum in (("depth", depth, 0), ("scale_bits", scale_bits, 1)):
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise TypeError(f"{name} must be an integer")
-        if value < minimum:
-            raise ValueError(f"{name} must be at least {minimum}")
-    if ring_dimension is not None:
-        if not isinstance(ring_dimension, int) or isinstance(ring_dimension, bool):
-            raise TypeError("ring_dimension must be an integer or None")
-        if ring_dimension < 2 * slots or ring_dimension & (ring_dimension - 1):
-            raise ValueError("ring_dimension must be a power of two and at least twice slots")
-
+    _validate_ckks_parameters(slots, depth, scale_bits, ring_dimension)
     width = _thread_count(threads)
     env = None if threads is None else dict(os.environ, OMP_NUM_THREADS=str(threads))
     counts = {1, 2}
