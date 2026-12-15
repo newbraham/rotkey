@@ -1,0 +1,69 @@
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+class JointCommandTests(unittest.TestCase):
+    def run_cli(self, path, *args, budget="8MiB"):
+        return subprocess.run(
+            [sys.executable, "-m", "rotkey", "joint", "--slots", "8", "--threads", "1",
+             "--memory-budget", budget, "--workload", str(path), *args],
+            text=True, capture_output=True,
+        )
+
+    def test_example_text_output(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
+        proc = self.run_cli(example)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Layout:", proc.stdout)
+        self.assertIn("Keys: 4", proc.stdout)
+        self.assertIn("Operations: 1", proc.stdout)
+        self.assertIn("Stage 1 offsets: 4", proc.stdout)
+        self.assertIn("0 -> 4 using key 4", proc.stdout)
+
+    def test_json_output_with_explicit_layout(self):
+        layout = [0, 2, 4, 1, 3, 5]
+        workload = {"shape": [2, 3], "stages": [[[0, 3], [1, 4]], [[2, 2]]], "layouts": [layout]}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "joint.json")
+            path.write_text(json.dumps(workload), encoding="utf-8")
+            proc = self.run_cli(path, "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["layout"], layout)
+        self.assertEqual(result["keys"], [1])
+        self.assertEqual(result["operations"], 1)
+        self.assertLessEqual(result["estimate"]["rss_bytes"], 8 * 1024**2)
+        self.assertEqual(result["stages"], [
+            {"offsets": [1], "steps": [[1, 0, 1]]},
+            {"offsets": [0], "steps": []},
+        ])
+
+    def test_invalid_workload_or_budget(self):
+        workload = {"shape": [2, 3], "stages": [[[0, 3]]]}
+        cases = [
+            ("invalid JSON", "{", "8MiB"),
+            ("missing shape", json.dumps({"stages": workload["stages"]}), "8MiB"),
+            ("unknown field", json.dumps(dict(workload, extra=0)), "8MiB"),
+            ("invalid shape", json.dumps(dict(workload, shape="23")), "8MiB"),
+            ("empty stage", json.dumps(dict(workload, stages=[[]])), "8MiB"),
+            ("invalid edge", json.dumps(dict(workload, stages=[[[0, 3, 5]]])), "8MiB"),
+            ("out of range index", json.dumps(dict(workload, stages=[[[0, 6]]])), "8MiB"),
+            ("null layouts", json.dumps(dict(workload, layouts=None)), "8MiB"),
+            ("invalid layout", json.dumps(dict(workload, layouts=[[0, 0, 2, 3, 4, 5]])), "8MiB"),
+            ("invalid budget unit", json.dumps(workload), "8MB"),
+            ("infeasible budget", json.dumps(workload), "1MiB"),
+        ]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "joint.json")
+            for name, data, budget in cases:
+                with self.subTest(name=name):
+                    path.write_text(data, encoding="utf-8")
+                    proc = self.run_cli(path, "--json", budget=budget)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn("rotkey joint: error:", proc.stderr)
+                    self.assertNotIn("Traceback", proc.stderr)
+                    self.assertEqual(proc.stdout, "")
