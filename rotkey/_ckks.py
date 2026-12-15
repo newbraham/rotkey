@@ -177,7 +177,20 @@ def estimate_ckks(
     threads: int | None = None,
 ) -> CKKSEstimate:
     """Size rotation keys for the default 64-bit OpenFHE 1.6.1 CKKS profile."""
-    _validate_ckks_parameters(plan.slots, depth, scale_bits, ring_dimension)
+    return _estimate_for_keys(
+        plan.slots, len(set(plan.keys)), depth, scale_bits, ring_dimension, threads
+    )
+
+
+def _estimate_for_keys(
+    slots: int,
+    count: int,
+    depth: int,
+    scale_bits: int,
+    ring_dimension: int | None,
+    threads: int | None,
+) -> CKKSEstimate:
+    _validate_ckks_parameters(slots, depth, scale_bits, ring_dimension)
     if not 14 <= scale_bits <= 59:
         raise ValueError("scale_bits must be between 14 and 59 for analytical CKKS")
     width = _thread_count(threads)
@@ -203,11 +216,11 @@ def estimate_ckks(
         raise ValueError("CKKS modulus bound exceeds 3523 bits in the analytical profile")
 
     if ring_dimension is None:
-        if minimum_ring < 2 * plan.slots:
+        if minimum_ring < 2 * slots:
             raise ValueError(
-                f"{plan.slots} slots exceed half the automatically selected ring dimension. "
+                f"{slots} slots exceed half the automatically selected ring dimension. "
                 "Set ring_dimension (--ring-dimension) to a security-compatible power of two "
-                f"of at least {2 * plan.slots}, or reduce the slot count."
+                f"of at least {2 * slots}, or reduce the slot count."
             )
         ring_dimension = minimum_ring
     elif ring_dimension < minimum_ring:
@@ -220,7 +233,6 @@ def estimate_ckks(
         if p_limbs > p_bound:
             raise ValueError("CKKS modulus chain exceeds the estimated P limb bound")
 
-    count = len(set(plan.keys))
     limb_bytes = ring_dimension * 8
     qp_limbs = q_limbs + p_limbs
     coefficient_bytes = 2 * digits * qp_limbs * limb_bytes * count
