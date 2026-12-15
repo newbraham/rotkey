@@ -4,6 +4,7 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from rotkey._ckks import (
@@ -93,6 +94,7 @@ class OpenFHECalibration:
     additional_serialized_bytes: int | None
     additional_rss_bytes: int | None
     threads: int | None = None
+    rss_samples: tuple[tuple[int, int], ...] = ()
 
     def estimate(self, plan: Plan) -> MemoryEstimate:
         """Estimate rotation-key bytes from the number of distinct keys."""
@@ -108,10 +110,28 @@ class OpenFHECalibration:
             raise ValueError("calibration has only one rotation-key sample")
 
         serialized = self.first_serialized_bytes + (count - 1) * self.additional_serialized_bytes
-        rss = None
-        if self.first_rss_bytes is not None and self.additional_rss_bytes is not None:
-            rss = self.first_rss_bytes + (count - 1) * self.additional_rss_bytes
-        return MemoryEstimate(serialized, rss)
+        return MemoryEstimate(serialized, self._estimate_rss(count))
+
+    def _estimate_rss(self, count: int) -> int | None:
+        if self.threads is None and not self.rss_samples:
+            if self.first_rss_bytes is None or self.additional_rss_bytes is None:
+                return None
+            return self.first_rss_bytes + (count - 1) * self.additional_rss_bytes
+
+        for size, rss in self.rss_samples:
+            if count == size:
+                return rss
+
+        for (left, low), (right, high) in pairwise(self.rss_samples):
+            if count > right:
+                if right != self.rss_samples[-1][0]:
+                    continue
+                if self.threads is None or left < self.threads:
+                    return None
+            if count < left or high <= low:
+                return None
+            return low + round((count - left) * (high - low) / (right - left))
+        return None
 
 
 def calibrate_openfhe(
@@ -127,6 +147,10 @@ def calibrate_openfhe(
     width = _thread_count(threads)
     env = None if threads is None else dict(os.environ, OMP_NUM_THREADS=str(threads))
     counts = {1, 2}
+    if width > 1:
+        counts.add(min(width, 16))
+        if width <= 16:
+            counts.add(width + 4)
 
     worker = Path(__file__).with_name("_openfhe_worker.py")
     arguments = [str(slots), str(depth), str(scale_bits)]
@@ -144,13 +168,16 @@ def calibrate_openfhe(
         if parameters and parameters != sample:
             raise RuntimeError("OpenFHE context parameters changed between batches")
         parameters = sample
-        if size is None or size <= 0:
-            raise RuntimeError("OpenFHE produced an empty rotation-key serialization")
-        sizes[count] = size
-        if count == 2 and size <= sizes[1]:
-            raise RuntimeError("OpenFHE serialization did not grow after adding a rotation key")
+        if count <= 2:
+            if size is None or size <= 0:
+                raise RuntimeError("OpenFHE produced an empty rotation-key serialization")
+            sizes[count] = size
+            if count == 2 and size <= sizes[1]:
+                raise RuntimeError("OpenFHE serialization did not grow after adding a rotation key")
         if growth is not None and growth > 0:
             rss[count] = growth
+        elif count >= 2:
+            break
 
     additional_rss = None
     if 1 in rss and 2 in rss and rss[2] > rss[1]:
@@ -162,6 +189,7 @@ def calibrate_openfhe(
         additional_serialized_bytes=sizes[2] - sizes[1] if 2 in sizes else None,
         additional_rss_bytes=additional_rss,
         threads=width,
+        rss_samples=tuple(rss.items()),
     )
 
 
