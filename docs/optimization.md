@@ -242,3 +242,6 @@ The logical output is `[4, 5, 0, 1, 2, 0]` up to CKKS approximation error.
 Treat the ciphertexts yielded by `stage.rotations` as immutable. Budget
 separately for live ciphertexts and masks. The RSS estimate covers only
 the growth from batch generation of rotation keys.
+
+To see how planning time affects a sequence of encrypted inputs,
+[measure repeated queries with OpenFHE](repeated-queries.md).
