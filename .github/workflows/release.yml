@@ -136,8 +136,8 @@ jobs:
           root=rotkey-mldsa65-public.pem
           ci=rotkey-ci-mldsa65-public.pem
           for file in "$root" "$ci" "$ci.sig"; do
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/keys/$file?ref=$GITHUB_SHA" > "$file"
+            gh api "repos/$GITHUB_REPOSITORY/contents/keys/$file?ref=$GITHUB_SHA" --jq '.content' |
+              base64 --decode > "$file"
           done
           fingerprint() {
             openssl pkey -pubin -in "$1" -outform DER | sha256sum | cut -d' ' -f1
