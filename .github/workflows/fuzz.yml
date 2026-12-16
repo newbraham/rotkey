@@ -1,0 +1,43 @@
+name: Fuzzing
+
+'on':
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 0'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Atheris
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install Atheris
+        run: >-
+          python -m pip install --require-hashes --force-reinstall --only-binary=:all:
+          -r requirements-fuzz.txt
+      - name: Fuzz rotkey
+        env:
+          RUNS: ${{ github.event_name == 'schedule' && '100000' || '5000' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz-failures"
+          python -m tests.fuzz_rotkey -runs="$RUNS" -max_len=64 -len_control=0 \
+            -timeout=15 -artifact_prefix="$RUNNER_TEMP/fuzz-failures/"
+      - name: Save failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures
+          path: ${{ runner.temp }}/fuzz-failures/
+          if-no-files-found: ignore
+          retention-days: 7

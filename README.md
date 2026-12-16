@@ -312,6 +312,21 @@ python -m unittest discover -v
 To include the OpenFHE smoke tests in an environment with compatible bindings,
 run `ROTKEY_TEST_OPENFHE=1 OMP_NUM_THREADS=1 python -m unittest discover -v`.
 
+### Fuzzing
+
+The optional Atheris tests check rotation paths, memory budgets, shared
+rotations on plaintext vectors, and CLI input validation. Run them in a
+CPython 3.14 virtual environment on Linux x86-64 from the repository root.
+
+```sh
+python -m pip install --require-hashes --only-binary=:all: -r requirements-fuzz.txt
+python -m tests.fuzz_rotkey -runs=5000 -max_len=64 -len_control=0
+```
+
+CI runs 5,000 inputs per pull request and push to `main`, and 100,000 weekly.
+To replay a failure, download and extract the `fuzz-failures` artifact and run
+`python -m tests.fuzz_rotkey path/to/failing-input`.
+
 ## License
 
 [MIT](LICENSE)
