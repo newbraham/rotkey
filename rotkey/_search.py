@@ -3,6 +3,8 @@ from itertools import combinations, cycle, pairwise, product
 from math import comb, gcd, isqrt
 from random import Random
 
+from rotkey._work import PlanningWork
+
 
 _MAX_EDGES = 1_000_000
 MAX_STEPS = 1_000_000
@@ -12,18 +14,18 @@ class StepLimitError(ValueError):
     """The decomposed plan exceeds the explicit step limit."""
 
 
-def _shortest(slots, weights, keys, limit=float("inf")):
+def _shortest(slots, weights, keys, limit=float("inf"), *, work=None):
     previous = {0: 0}
     queue = deque([(0, 0)])
     missing = {shift % slots: weight for shift, weight in weights.items()}
     remaining = sum(missing.values())
     edges = 0
+    width = len(keys)
     cost = calls = 0
     while queue and missing:
         start, depth = queue.popleft()
-        edges += len(keys)
-        if edges > _MAX_EDGES or cost + (depth + 1) * remaining > limit:
-            return None
+        if edges + width > _MAX_EDGES or cost + (depth + 1) * remaining > limit:
+            break
         for key in keys:
             end = (start + key) % slots
             if end not in previous:
@@ -34,8 +36,13 @@ def _shortest(slots, weights, keys, limit=float("inf")):
                     remaining -= weight
                     cost += weight * (depth + 1)
                     if cost > limit or calls > MAX_STEPS:
+                        if work is not None:
+                            work.bfs_edges += edges + keys.index(key) + 1
                         return None
                 queue.append((end, depth + 1))
+        edges += width
+    if work is not None:
+        work.bfs_edges += edges
     if missing:
         return None
 
@@ -182,7 +189,7 @@ def _fits(shifts, radix, capacity):
     return True
 
 
-def _swap_paths(slots, weights, capacity, pitches):
+def _swap_paths(slots, weights, capacity, pitches, work):
     if slots > 1 << 18 or not 6 <= capacity <= 128 or len(weights) > 4096:
         return None
 
@@ -228,9 +235,13 @@ def _swap_paths(slots, weights, capacity, pitches):
             layers = extend_reachability(layers, key)
         options = gaps + rng.sample(shifts, min(trials - 1 - len(gaps), len(shifts)))
         candidates = [old] + [k for k in options if k not in keys]
+        if work is not None:
+            work.swap_layers += depth * (len(keys) + len(candidates) * (1 + len(groups)))
         choice = max(candidates, key=lambda k: score(extend_reachability(layers, k)))
         keys.insert(j, choice)
 
+    if work is not None:
+        work.swap_layers += (depth + 4) * len(keys)
     layers = [1] * (depth + 5)
     for key in keys:
         layers = extend_reachability(layers, key)
@@ -255,14 +266,17 @@ def _swap_paths(slots, weights, capacity, pitches):
 
 
 def search(
-    slots: int, weights: dict[int, int], capacity: int
+    slots: int, weights: dict[int, int], capacity: int, *, work: PlanningWork | None = None,
 ) -> tuple[dict[int, tuple[int, ...]], str]:
+    if work is not None:
+        work.searches += 1
+        work.targets += len(weights)
     shifts = sorted(weights)
     edges = slots * capacity
     if edges <= _MAX_EDGES and comb(slots - 1, capacity) * edges <= _MAX_EDGES:
         steps = [k for k in range(1 - slots // 2, slots // 2 + 1) if k]
         candidates = (
-            _shortest(slots, weights, keys)
+            _shortest(slots, weights, keys, work=work)
             for keys in combinations(steps, capacity)
         )
         return min(filter(None, candidates), key=lambda p: _rank(p, weights)), "exact"
@@ -312,7 +326,7 @@ def search(
 
     def refine(keys):
         limit = best[0] if best else float("inf")
-        consider_paths(_shortest(slots, weights, keys, limit))
+        consider_paths(_shortest(slots, weights, keys, limit, work=work))
 
     unit = gcd(slots, *shifts)
     period = slots // unit
@@ -364,6 +378,8 @@ def search(
         for radix in _radices(shifts, capacity):
             if best is not None and best[0] == floor:
                 break
+            if work is not None:
+                work.radix_trials += 1
             if _fits(shifts, radix, capacity):
                 consider((s, _digits(s, (radix,))) for s in shifts)
         if best != previous and best[0] > floor:
@@ -376,7 +392,7 @@ def search(
                     break
 
         if best is None or best[0] > floor:
-            consider_paths(_swap_paths(slots, weights, capacity, pitches))
+            consider_paths(_swap_paths(slots, weights, capacity, pitches, work))
 
     if result is not None:
         return result, "heuristic"

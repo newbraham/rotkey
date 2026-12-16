@@ -34,6 +34,25 @@ changes. The estimator checks CKKS dimensions, thread count and number
 of stages. Only you can check that the environment label and the
 operations between stages still describe the application.
 
+## Include the cost of searching for keys
+
+Two operators with the same number of weighted pairs can require very
+different searches. To account for this, extend an existing profile on
+the same machine. This optional step uses NumPy and the Python planner.
+It generates no keys and runs no encrypted queries.
+
+```sh
+python -m examples.calibrate_planning linear.json > linear-search.json
+python -m examples.calibrate_planning squared.json > squared-search.json
+```
+
+The calibrator builds 60 synthetic supports per profile. It varies the
+offsets, density and key budget, then times both strategies three times
+per support. Use `--repeats` to change that count. A separate pass counts
+work and checks that the plan stayed the same. The fit uses the median
+time for each strategy and support. It minimizes squared residuals divided
+by that median, with nonnegative rates.
+
 ## Price a plan
 
 Only the standard library and rotkey are needed after calibration.
@@ -44,23 +63,35 @@ import json
 from pathlib import Path
 
 from rotkey.joint import optimize_joint
-from rotkey.timing import TimeProfile, estimate_time
+from rotkey.timing import PlanningWork, TimeProfile, estimate_time
 
-profile = TimeProfile.from_dict(json.loads(Path("linear.json").read_text()))
+profile = TimeProfile.from_dict(json.loads(Path("linear-search.json").read_text()))
 shape = (16, 192)
 size = shape[0] * shape[1]
 edges = [(i, (i + k * shape[1]) % size) for k in range(9) for i in range(size)]
 layouts = [range(size), [i % 192 * 16 + i // 192 for i in range(size)]]
+work = PlanningWork()
 selected = optimize_joint(
     4096, shape, [edges], memory_budget=30 * 2**20,
-    depth=2, ring_dimension=16384, scale_bits=50, threads=4, layouts=layouts,
+    depth=2, ring_dimension=16384, scale_bits=50, threads=4, layouts=layouts, work=work,
 )
 cost = estimate_time(
-    selected, profile, strategy="joint", edges=len(edges), layouts=len(layouts),
+    selected, profile, strategy="joint", edges=len(edges), layouts=len(layouts), work=work,
 )
 print(cost.planning_ms, cost.setup_ms, cost.query_ms)
 print(cost.total_ms(1), cost.total_ms(8), cost.average_ms(8))
 ```
+
+Create a fresh `PlanningWork` for each plan and pass it to both calls.
+The planner adds to its counters throughout the search, including attempts
+it discards. The estimator uses those counts to predict the cost of
+building the same plan on the profiled machine. You still need to build
+the plan once. Neither call uses the elapsed planning time as an input.
+
+If you omit `work` or load an original profile without `search`, the
+estimator uses the original pair and layout rates. With both present,
+the fitted base rates replace the original rates and the estimator adds
+the work costs. Setup and query coefficients stay the same.
 
 Use `strategy="prefix"` for the compact prefix-sharing baseline from
 [the measurement guide](repeated-queries.md). It scans one layout.
@@ -79,9 +110,23 @@ scanned, $K$ the distinct keys and $M$ the sum of all mask counts.
 
 | Component | Calculation in milliseconds |
 | --- | --- |
-| Planning | Strategy overhead plus $E$ edge costs and $L$ passes, each with its own overhead and per-edge cost |
+| Planning | Strategy overhead plus $E$ edge costs and $L$ passes, each with its own overhead and per-edge cost, plus optional search work |
 | Setup | Context and key pair, any multiplication keys, $K$ rotation keys, $M$ mask encodings and $E$ mask updates |
 | One query | Packing, encryption, decryption, output and interstage squares, plus $r$ rotations, $m$ mask products and $m-1$ additions at each stage |
+
+The search term sums each count times its rate in milliseconds.
+
+| Counter | Work counted |
+| --- | --- |
+| `searches`, `targets` | Key searches and distinct nonzero shifts summed over those searches |
+| `radix_trials` | Candidate radices checked against the key budget |
+| `swap_layers` | Bitset layers extended or scored while testing key swaps |
+| `bfs_edges` | Edges examined in shortest-path searches |
+| `tree_edges`, `tree_visits` | Edges examined and distinct vertices discovered per rotation tree, including its root |
+
+Calibration covers budgets of three to eight keys. The special one-key
+path for long chains bypasses the counted searches. Measure it directly
+before relying on its cost. Calibrate again if the search algorithm changes.
 
 For a positive integer $Q$, the cumulative estimate is
 
@@ -95,7 +140,7 @@ does not count. A plan that wins at the first query can lose later.
 Compare the two totals at your intended query count.
 
 The model assumes stable execution rates. The calibrator divides a batch
-of six rotation keys by six and times primitives at each stage. It fits
+of six rotation keys by six and times primitives at each stage. The original profile fits
 planning cost on four synthetic bands with one and four layouts using
 median pairwise slopes. Search time can vary with the offset pattern
 and key budget even at the same edge count. Small predicted differences

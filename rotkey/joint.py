@@ -8,7 +8,7 @@ from itertools import combinations, pairwise
 from math import comb, gcd
 from typing import TypeVar
 
-from rotkey import CKKSEstimate, optimize
+from rotkey import CKKSEstimate, PlanningWork, optimize
 from rotkey._ckks import _estimate_for_keys, _validate_slots
 from rotkey._search import MAX_STEPS, StepLimitError
 
@@ -90,7 +90,7 @@ def _from_paths(slots, offsets, paths):
     return Stage(offsets, tuple(reversed(tree)))
 
 
-def _connect(slots, offsets, keys, spare):
+def _connect(slots, offsets, keys, spare, work):
     """Grow a tree by attaching a closest missing target, reusing each branch."""
     missing = set(offsets) - {0}
     steps = []
@@ -98,12 +98,13 @@ def _connect(slots, offsets, keys, spare):
     distance = {0: (0, 0)}
     previous = {}
     edges = 0
+    width = len(keys)
     while missing and queue:
         cost, depth, offset = heappop(queue)
         if distance[offset] != (cost, depth):
             continue
         if cost > spare + 1:
-            return None
+            break
         if offset in missing:
             spare -= cost - 1
             missing.remove(offset)
@@ -119,9 +120,9 @@ def _connect(slots, offsets, keys, spare):
                 heappush(queue, (0, child_depth, child))
             continue
 
-        edges += len(keys)
-        if edges > 250_000:
-            return None
+        if edges + width > 250_000:
+            break
+        edges += width
         candidate = (cost + 1, depth + 1)
         for key in keys:
             child = (offset + key) % slots
@@ -129,6 +130,9 @@ def _connect(slots, offsets, keys, spare):
                 distance[child] = candidate
                 previous[child] = (offset, key)
                 heappush(queue, (*candidate, child))
+    if work is not None:
+        work.tree_edges += edges
+        work.tree_visits += len(distance)
     return None if missing else Stage(offsets, tuple(steps))
 
 
@@ -169,7 +173,7 @@ def _long_chains(slots, groups, weights):
                    for group, n in zip(groups, lengths)]
 
 
-def _trees(slots, groups, base):
+def _trees(slots, groups, base, work):
     paths = dict(zip(base.offsets, base.paths))
     initial = tuple(_from_paths(slots, group, paths) for group in groups)
     yield initial
@@ -181,7 +185,7 @@ def _trees(slots, groups, base):
         spare = limit
         trees = []
         for group in groups:
-            tree = _connect(slots, group, keys, spare)
+            tree = _connect(slots, group, keys, spare, work)
             if tree is None:
                 break
             spare -= len(tree.steps) - len(group) + (0 in group)
@@ -203,6 +207,7 @@ def optimize_joint(
     memory_budget: int, depth: int = 2, scale_bits: int = 50,
     ring_dimension: int | None = None, threads: int | None = None,
     layouts: Iterable[Iterable[int]] | None = None,
+    work: PlanningWork | None = None,
 ) -> JointPlan:
     """Search for fewer rotations plus one plaintext mask per distinct stage offset.
 
@@ -271,11 +276,12 @@ def optimize_joint(
             try:
                 base = optimize(
                     slots, weights, frequencies=weights.values(), memory_budget=memory_budget,
-                    depth=depth, scale_bits=scale_bits, ring_dimension=ring_dimension, threads=threads,
+                    depth=depth, scale_bits=scale_bits, ring_dimension=ring_dimension,
+                    threads=threads, work=work,
                 ).plan
             except StepLimitError:
                 continue
-            candidates = _trees(slots, groups, base)
+            candidates = _trees(slots, groups, base, work)
         for trees in candidates:
             calls = sum(len(stage.steps) for stage in trees)
             if calls > MAX_STEPS:

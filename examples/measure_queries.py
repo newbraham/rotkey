@@ -63,11 +63,11 @@ def workload(case, shape, seed):
     return stages, sample
 
 
-def prefix_plan(shape, support, **settings):
+def prefix_plan(shape, support, *, work=None, **settings):
     """Optimize compact rows, then share intermediate rotations within each stage."""
     groups = [tuple(sorted({(s - d) % SLOTS for d, s in edges})) for edges in support]
     offsets = [offset for group in groups for offset in group]
-    result = optimize(SLOTS, offsets, **settings)
+    result = optimize(SLOTS, offsets, work=work, **settings)
     base = result.plan
     if base is None:
         raise RuntimeError("Budget does not fit the prefix plan")
