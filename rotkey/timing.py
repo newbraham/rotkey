@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from fractions import Fraction
 from math import inf
 
 from rotkey._ckks import _validate_ckks_parameters
+from rotkey._work import PlanningWork
 from rotkey.joint import JointPlan
 
 
@@ -55,6 +56,28 @@ class PlanningTiming:
 
 
 @dataclass(frozen=True)
+class SearchTiming:
+    """Replacement planning rates and costs per counted search operation."""
+
+    prefix: PlanningTiming
+    joint: PlanningTiming
+    searches_ms: float
+    targets_ms: float
+    radix_trials_ms: float
+    swap_layers_ms: float
+    bfs_edges_ms: float
+    tree_edges_ms: float
+    tree_visits_ms: float
+
+    def __post_init__(self):
+        if not all(isinstance(rate, PlanningTiming) for rate in (self.prefix, self.joint)):
+            raise TypeError("prefix and joint must be PlanningTiming instances")
+        costs = {f"{field.name}_ms": getattr(self, f"{field.name}_ms")
+                 for field in fields(PlanningWork)}
+        _validate_costs(**costs)
+
+
+@dataclass(frozen=True)
 class TimeProfile:
     """Coefficients for one environment and circuit.
 
@@ -76,6 +99,7 @@ class TimeProfile:
     mask_edge_ms: float
     query_base_ms: float
     stages: tuple[StageTiming, ...]
+    search: SearchTiming | None = None
 
     def __post_init__(self):
         if not isinstance(self.environment, str):
@@ -89,6 +113,8 @@ class TimeProfile:
             raise ValueError("scale_bits must be between 14 and 59 for analytical CKKS")
         if not all(isinstance(rate, PlanningTiming) for rate in (self.prefix, self.joint)):
             raise TypeError("prefix and joint must be PlanningTiming instances")
+        if self.search is not None and not isinstance(self.search, SearchTiming):
+            raise TypeError("search must be a SearchTiming instance")
         if not isinstance(self.stages, tuple) or not all(
             isinstance(rate, StageTiming) for rate in self.stages
         ):
@@ -103,9 +129,16 @@ class TimeProfile:
     @classmethod
     def from_dict(cls, data: dict) -> TimeProfile:
         """Read the nested profile emitted by examples.calibrate_time."""
-        values = dict(data)
-        for name in ("prefix", "joint"):
-            values[name] = PlanningTiming(**values[name])
+        def planning_rates(section):
+            return {
+                **section,
+                "prefix": PlanningTiming(**section["prefix"]),
+                "joint": PlanningTiming(**section["joint"]),
+            }
+
+        values = planning_rates(data)
+        if values.get("search") is not None:
+            values["search"] = SearchTiming(**planning_rates(values["search"]))
         values["stages"] = tuple(StageTiming(**rate) for rate in values["stages"])
         return cls(**values)
 
@@ -155,22 +188,27 @@ class TimeEstimate:
 
 def estimate_time(
     plan: JointPlan, profile: TimeProfile, *, strategy: str, edges: int,
-    layouts: int = 1, extra_planning_ms: float = 0.0,
+    layouts: int = 1, extra_planning_ms: float = 0.0, work: PlanningWork | None = None,
 ) -> TimeEstimate:
     """Price one static plan. Count all weighted pairs and all layouts scanned.
 
     Include discarded layouts in layouts and other searches in extra_planning_ms.
+    When both work and profile.search are present, use the search profile's
+    planning rates and charge for each counted operation.
     Each component rounds to a float once after summing its decimal costs.
     """
     _positive_count("edges", edges)
     _positive_count("layouts", layouts)
     _validate_costs(extra_planning_ms=extra_planning_ms)
+    if work is not None and not isinstance(work, PlanningWork):
+        raise TypeError("work must be a PlanningWork instance")
+    pricing = profile.search if work is not None and profile.search is not None else profile
     if strategy == "prefix":
         if layouts != 1 or any(i != slot for i, slot in enumerate(plan.layout)):
             raise ValueError("prefix requires a single compact row-major layout")
-        rates = profile.prefix
+        rates = pricing.prefix
     elif strategy == "joint":
-        rates = profile.joint
+        rates = pricing.joint
     else:
         raise ValueError("strategy must be 'prefix' or 'joint'")
 
@@ -187,6 +225,15 @@ def estimate_time(
         + layouts * (_exact(rates.layout_ms) + edges * _exact(rates.layout_edge_ms))
         + _exact(extra_planning_ms)
     )
+    if work is not None:
+        for field in fields(PlanningWork):
+            count = getattr(work, field.name)
+            if type(count) is not int:
+                raise TypeError(f"{field.name} must be an integer")
+            if count < 0:
+                raise ValueError(f"{field.name} must be nonnegative")
+            if profile.search is not None:
+                planning += count * _exact(getattr(profile.search, f"{field.name}_ms"))
     masks = 0
     query = _exact(profile.query_base_ms)
     for stage, rate in zip(plan.stages, profile.stages, strict=True):

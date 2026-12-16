@@ -17,6 +17,7 @@ from rotkey._ckks import (
     estimate_ckks,
 )
 from rotkey import _search
+from rotkey._work import PlanningWork
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ def optimize(
     scale_bits: int = 50,
     ring_dimension: int | None = None,
     threads: int | None = None,
+    work: PlanningWork | None = None,
 ) -> Optimization:
     """Minimize frequency-weighted rotation calls under an estimated RSS budget in bytes."""
     if type(memory_budget) is not int:
@@ -149,7 +151,7 @@ def optimize(
     for path, count in zip(direct.paths, counts):
         if path:
             weights[path[0]] += count
-    routes, method = _search.search(slots, weights, capacity)
+    routes, method = _search.search(slots, weights, capacity, work=work)
     paths = tuple(routes[path[0]] if path else () for path in direct.paths)
     keys = tuple(sorted({k for route in routes.values() for k in route}))
     result = Plan(slots, None, direct.offsets, paths, keys, sum(map(len, paths)))

@@ -5,7 +5,10 @@ from math import inf, nan, nextafter
 
 from rotkey import estimate_ckks, plan
 from rotkey.joint import optimize_joint
-from rotkey.timing import PlanningTiming, StageTiming, TimeEstimate, TimeProfile, estimate_time
+from rotkey.timing import (
+    PlanningTiming, PlanningWork, SearchTiming, StageTiming, TimeEstimate, TimeProfile,
+    estimate_time,
+)
 
 
 class TimingTests(unittest.TestCase):
@@ -15,6 +18,10 @@ class TimingTests(unittest.TestCase):
             prefix=PlanningTiming(1, 2, 3, 4), joint=PlanningTiming(5, 6, 7, 8),
             setup_base_ms=10, key_ms=20, mask_ms=30, mask_edge_ms=40, query_base_ms=50,
             stages=(StageTiming(2, 3, 5),),
+        )
+        self.search = SearchTiming(
+            PlanningTiming(0, 0, 0, 0), PlanningTiming(2, 3, 4, 5),
+            0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7,
         )
         self.identity = optimize_joint(
             8, (1, 2), [[(0, 0), (1, 1)]], memory_budget=0, depth=3, threads=1,
@@ -51,10 +58,48 @@ class TimingTests(unittest.TestCase):
         cost = estimate_time(selected, self.profile, strategy="joint", edges=2)
         self.assertEqual(cost.setup_ms, 190)
 
+    def test_counted_search_replaces_only_planning_rates(self):
+        profile = replace(self.profile, search=self.search)
+        work = PlanningWork(searches=1, targets=2, radix_trials=3, swap_layers=4,
+                            bfs_edges=5, tree_edges=6, tree_visits=7)
+        for strategy, layouts, expected in [("prefix", 1, 14.25), ("joint", 3, 64.25)]:
+            with self.subTest(strategy=strategy):
+                cost = estimate_time(
+                    self.identity, profile, strategy=strategy, edges=2, layouts=layouts,
+                    extra_planning_ms=0.25, work=work,
+                )
+                self.assertEqual(cost, TimeEstimate(expected, 120, 53))
+
+    def test_counted_search_rounds_once(self):
+        profile = replace(self.profile, search=self.search)
+        cost = estimate_time(self.identity, profile, strategy="prefix", edges=2,
+                             work=PlanningWork(searches=3))
+        self.assertEqual(cost.planning_ms, 0.3)
+
+    def test_search_requires_both_counts_and_rates(self):
+        profile = replace(self.profile, search=self.search)
+        for rates, work, expected in [
+            (self.profile, PlanningWork(searches=3), 17),
+            (profile, None, 17),
+            (profile, PlanningWork(), 1),
+        ]:
+            with self.subTest(work=work):
+                cost = estimate_time(self.identity, rates, strategy="prefix", edges=2,
+                                     work=work, extra_planning_ms=1)
+                self.assertEqual(cost, TimeEstimate(expected, 120, 53))
+
     def test_profile_round_trip(self):
         data = json.loads(json.dumps(asdict(self.profile)))
         self.assertEqual(TimeProfile.from_dict(data), self.profile)
+        del data["search"]
+        self.assertEqual(TimeProfile.from_dict(data), self.profile)
         self.assertIsInstance(data["prefix"], dict)
+        profile = replace(self.profile, search=self.search)
+        data = json.loads(json.dumps(asdict(profile)))
+        self.assertEqual(TimeProfile.from_dict(data), profile)
+        self.assertIsInstance(data["search"]["joint"], dict)
+        with self.assertRaises(FrozenInstanceError):
+            self.search.targets_ms = 0
         with self.assertRaises(FrozenInstanceError):
             self.profile.stages[0].rotation_ms = 0
 
@@ -74,7 +119,7 @@ class TimingTests(unittest.TestCase):
             ("ring_dimension", None, TypeError), ("threads", 0, ValueError),
             ("scale_bits", 60, ValueError), ("depth", -1, ValueError),
             ("stages", (), ValueError), ("stages", (None,), TypeError),
-            ("prefix", {}, TypeError), ("joint", None, TypeError),
+            ("prefix", {}, TypeError), ("joint", None, TypeError), ("search", {}, TypeError),
         ]:
             with self.subTest(name=name, value=value), self.assertRaises(error):
                 replace(self.profile, **{name: value})
@@ -88,12 +133,28 @@ class TimingTests(unittest.TestCase):
                 with self.assertRaises(error):
                     PlanningTiming(0, 0, 0, value)
                 with self.assertRaises(error):
+                    replace(self.search, bfs_edges_ms=value)
+                with self.assertRaises(error):
                     replace(self.profile, mask_edge_ms=value)
                 with self.assertRaises(error):
                     TimeEstimate(value, 0, 0)
                 with self.assertRaises(error):
                     estimate_time(self.identity, self.profile, strategy="joint", edges=2,
                                   extra_planning_ms=value)
+
+    def test_invalid_search_rates_and_counts(self):
+        for name in ("prefix", "joint"):
+            with self.subTest(name=name), self.assertRaises(TypeError):
+                replace(self.search, **{name: None})
+        profile = replace(self.profile, search=self.search)
+        with self.assertRaises(TypeError):
+            estimate_time(self.identity, profile, strategy="joint", edges=2, work={})
+        work = PlanningWork()
+        for count, error in [(-1, ValueError), (True, TypeError), (1.0, TypeError),
+                             (inf, TypeError), (nan, TypeError), ("1", TypeError)]:
+            work.tree_visits = count
+            with self.subTest(count=count), self.assertRaises(error):
+                estimate_time(self.identity, profile, strategy="joint", edges=2, work=work)
 
     def test_invalid_search_arguments(self):
         for name, value, error in [
