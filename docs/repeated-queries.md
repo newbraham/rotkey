@@ -84,3 +84,6 @@ are outside the timed intervals. The example checks every decrypted
 slot, including padding, against the reference. It rejects an absolute
 error of `1e-5` or greater. The timings describe this machine and these
 circuits. A single pair cannot establish a break-even point.
+
+To predict cumulative time from a local profile, see
+[Estimate time for repeated CKKS queries](timing.md).
