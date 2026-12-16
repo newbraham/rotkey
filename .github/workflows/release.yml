@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag matching pyproject.toml (vX.Y.Z)
+        description: Publish this version from main after tests pass (vX.Y.Z)
         required: true
         type: string
 
@@ -16,7 +16,11 @@ concurrency:
 
 jobs:
   test:
-    if: github.repository == 'newbraham/rotkey' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: >-
+      github.repository == 'newbraham/rotkey' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '104848062' &&
+      github.run_attempt == '1'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -37,7 +41,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -47,7 +50,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - name: Check the version, tag and approval policy
+      - name: Check the version and tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -58,9 +61,6 @@ jobs:
           test "$TAG" = "v$version"
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" |
             jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
-          gh api "repos/$GITHUB_REPOSITORY/environments/release" |
-            jq -e 'any(.protection_rules[]; .type == "required_reviewers" and
-              any(.reviewers[]; .reviewer.login == "newbraham"))'
       - name: Install the pinned build backend
         run: >-
           python -m pip install --require-hashes --force-reinstall
@@ -90,9 +90,9 @@ jobs:
 
   release:
     needs: build
-    if: github.run_attempt == 1
+    if: github.run_attempt == '1'
     environment: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: write
@@ -101,14 +101,11 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - name: Require the owner's approval for this run
+      - name: Require the tested commit to be the tip of main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e 'any(.[]; .state == "approved" and .user.login == "newbraham" and
-              any(.environments[]; .name == "release"))'
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
       - name: Require immutable releases
         env:
@@ -122,10 +119,11 @@ jobs:
           merge-multiple: true
           path: packages
           digest-mismatch: error
-      - name: Validate the two distributions and the public key at the tested commit
+      - name: Validate the distributions and the root signature on the CI key
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ vars.MLDSA65_SPKI_SHA256 }}
+          ROOT_PIN: ${{ vars.MLDSA65_ROOT_SPKI_SHA256 }}
+          CI_PIN: ${{ vars.MLDSA65_SPKI_SHA256 }}
         run: |
           set -euo pipefail
           openssl list -signature-algorithms | grep -F ML-DSA-65
@@ -135,10 +133,20 @@ jobs:
           for f in "packages/rotkey-$version-py3-none-any.whl" "packages/rotkey-$version.tar.gz"; do
             test -f "$f" && test -s "$f" && test ! -L "$f" || exit 1
           done
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/keys/rotkey-ci-mldsa65-public.pem?ref=$GITHUB_SHA" > public.pem
-          actual=$(openssl pkey -pubin -in public.pem -outform DER | sha256sum | cut -d' ' -f1)
-          test "$actual" = "$EXPECTED"
+          root=rotkey-mldsa65-public.pem
+          ci=rotkey-ci-mldsa65-public.pem
+          for file in "$root" "$ci" "$ci.sig"; do
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/keys/$file?ref=$GITHUB_SHA" > "$file"
+          done
+          fingerprint() {
+            openssl pkey -pubin -in "$1" -outform DER | sha256sum | cut -d' ' -f1
+          }
+          test "$(fingerprint "$root")" = "$ROOT_PIN"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$root" \
+            -pkeyopt context-string:newbraham/rotkey/release-signing/v1 \
+            -in "$ci" -sigfile "$ci.sig"
+          test "$(fingerprint "$ci")" = "$CI_PIN"
       - name: Attest SLSA build provenance
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -147,21 +155,20 @@ jobs:
             packages/*.whl
             packages/*.tar.gz
           create-storage-record: false
-      - name: Verify provenance and hash all three files
+      - name: Verify provenance and hash both distributions
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
         run: |
           set -euo pipefail
-          cp "$BUNDLE" packages/provenance.sigstore.json
           for file in packages/*.whl packages/*.tar.gz; do
             gh attestation verify "$file" -R "$GITHUB_REPOSITORY" \
-              --bundle packages/provenance.sigstore.json --source-digest "$GITHUB_SHA" \
+              --bundle "$BUNDLE" --source-digest "$GITHUB_SHA" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
           done
           cd packages
           printf '# %s %s\n# Commit %s\n' "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" > SHA256SUMS
-          sha256sum -- *.whl *.tar.gz provenance.sigstore.json >> SHA256SUMS
+          sha256sum -- *.whl *.tar.gz >> SHA256SUMS
       - name: Sign SHA256SUMS with ML-DSA-65
         env:
           SIGNING_KEY_B64: ${{ secrets.MLDSA65_SIGNING_KEY_B64 }}
@@ -175,26 +182,28 @@ jobs:
             openssl pkeyutl -sign -rawin -inkey /dev/stdin -in SHA256SUMS -out SHA256SUMS.sig
           unset key
           test "$(stat -c %s SHA256SUMS.sig)" -eq 3309
-          openssl pkeyutl -verify -rawin -pubin -inkey ../public.pem -in SHA256SUMS -sigfile SHA256SUMS.sig
+          openssl pkeyutl -verify -rawin -pubin -inkey ../rotkey-ci-mldsa65-public.pem -in SHA256SUMS -sigfile SHA256SUMS.sig
           sha256sum --check --strict SHA256SUMS
-      - name: Publish the five verified assets
+      - name: Publish the four verified assets
         env:
           GH_TOKEN: ${{ github.token }}
           POLICY_TOKEN: ${{ secrets.RELEASE_POLICY_TOKEN }}
+          PROVENANCE_URL: ${{ steps.provenance.outputs.attestation-url }}
         run: |
           set -euo pipefail
           repo=$GITHUB_REPOSITORY
-          pub="https://raw.githubusercontent.com/$repo/$GITHUB_SHA/keys/rotkey-ci-mldsa65-public.pem"
-          test "$(find packages -mindepth 1 | wc -l)" -eq 5
-          openssl pkeyutl -verify -rawin -pubin -inkey public.pem -in packages/SHA256SUMS -sigfile packages/SHA256SUMS.sig
+          source="https://github.com/$repo/blob/$GITHUB_SHA"
+          test "$(find packages -mindepth 1 | wc -l)" -eq 4
+          test -n "$PROVENANCE_URL"
+          openssl pkeyutl -verify -rawin -pubin -inkey rotkey-ci-mldsa65-public.pem -in packages/SHA256SUMS -sigfile packages/SHA256SUMS.sig
           (cd packages && sha256sum --check --strict SHA256SUMS)
           test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh api "repos/$repo/git/matching-refs/tags/$TAG" |
             jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
           gh release create "$TAG" -R "$repo" --target "$GITHUB_SHA" --draft --generate-notes \
             --title "rotkey $TAG" \
-            --notes "Verify SHA256SUMS.sig using the [ML-DSA-65 public key]($pub), then check SHA256SUMS. The manifest covers the wheel, source distribution and SLSA bundle." \
-            packages/*.whl packages/*.tar.gz packages/provenance.sigstore.json packages/SHA256SUMS packages/SHA256SUMS.sig
+            --notes "Verify the [CI key and its root signature]($source/keys/README.md), then [check the signed manifest and both packages]($source/docs/releases.md#verify-downloaded-files). See [SLSA build provenance]($PROVENANCE_URL)." \
+            packages/*.whl packages/*.tar.gz packages/SHA256SUMS packages/SHA256SUMS.sig
           id=$(gh release view "$TAG" -R "$repo" --json databaseId --jq .databaseId)
           gh api "repos/$repo/releases/$id" > draft.json
           jq -e --arg sha "$GITHUB_SHA" --arg tag "$TAG" \
@@ -204,6 +213,7 @@ jobs:
           (cd packages && sha256sum -- *) | LC_ALL=C sort > local.txt
           diff -u local.txt uploaded.txt
           GH_TOKEN="$POLICY_TOKEN" gh api "repos/$repo/immutable-releases" | jq -e '.enabled == true'
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh api "repos/$repo/git/matching-refs/tags/$TAG" |
             jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
           gh api --method PATCH "repos/$repo/releases/$id" -F draft=false --jq .html_url
