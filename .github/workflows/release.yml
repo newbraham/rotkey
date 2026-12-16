@@ -75,11 +75,15 @@ jobs:
           test -f "dist/rotkey-$version-py3-none-any.whl"
           test -f "dist/rotkey-$version.tar.gz"
           test "$(find dist -mindepth 1 | wc -l)" -eq 2
-          for file in dist/*; do
-            python -m pip install --no-deps --no-index --no-build-isolation --force-reinstall "$file"
+          cd dist
+          checksums=$(sha256sum ./*)
+          while read -r digest file; do
+            python -m pip install --require-hashes --no-deps --no-index --no-build-isolation --force-reinstall \
+              "file://$PWD/$file#sha256=$digest"
             (cd "$RUNNER_TEMP" && python -m rotkey --slots 16 --radix 2 --json 3 -1 0)
-          done
-          (cd dist && sha256sum ./*) >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$checksums"
+          sha256sum --check --strict <<< "$checksums"
+          printf '%s\n' "$checksums" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
