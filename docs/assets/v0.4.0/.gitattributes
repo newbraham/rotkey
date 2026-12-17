@@ -1,0 +1,4 @@
+*.csv -text whitespace=cr-at-eol
+measurements.sha256 text eol=lf
+*.pdf binary
+*.png binary
