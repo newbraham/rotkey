@@ -3,8 +3,8 @@
 A static plan gives the number of rotation keys, shared rotations and
 mask products. A timing profile gives their costs on one machine. Use
 `estimate_time` to price a plan without generating keys or encrypting
-the target workload. The planners still rank candidates by operation
-counts.
+the target workload. Use [`optimize_cost`](cost.md) to select a plan by
+time. The default `optimize_joint` still ranks plans by operation count.
 
 ## Calibrate once
 
