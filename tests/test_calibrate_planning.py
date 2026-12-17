@@ -1,11 +1,66 @@
+import json
+import subprocess
+import sys
 import unittest
 from dataclasses import asdict, replace
 from importlib.util import find_spec
+from itertools import islice
+from pathlib import Path
 from unittest.mock import patch
 
-from examples.calibrate_planning import Sample, fit, measure
+from examples.calibrate_planning import Sample, fit, measure, measure_fresh, supports
 from rotkey.timing import PlanningTiming, PlanningWork, StageTiming, TimeProfile, estimate_time
 from rotkey.joint import optimize_joint
+
+
+class PlanningMeasurementTests(unittest.TestCase):
+    def test_seeded_supports(self):
+        for depth in (2, 3):
+            with self.subTest(depth=depth):
+                cases = supports(depth)
+                shape, cap, stages = next(cases)
+                self.assertEqual((shape, cap), ((32, 113), 6))
+                self.assertEqual(stages[0], [
+                    (r * 113 + c, r * 113 + c + offset)
+                    for offset in range(19) for r in range(32) for c in range(0, 113 - offset, 2)
+                ])
+                self.assertEqual(len(stages), depth - 1)
+                if depth == 3:
+                    self.assertEqual(len(stages[1]), 2528)
+                    self.assertEqual(stages[1][0], (0, 52))
+                self.assertEqual(sum(1 for _ in cases), 59)
+
+    def setUp(self):
+        base = PlanningTiming(100, 1, 1, 1)
+        self.profile = TimeProfile("test", 4096, 16384, 3, 50, 1, base, base,
+                                   1, 2, 3, 4, 5, (StageTiming(1, 2, 3),) * 2)
+
+    def test_first_builds_have_the_same_work_as_reused_builds(self):
+        reused = list(islice(measure(self.profile, 1), 2))
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as workers:
+            fresh = list(islice(measure_fresh(self.profile, 2), 2))
+        self.assertEqual(workers.call_count, 4)
+        self.assertEqual([row.strategy for row in fresh], ["prefix", "joint"])
+        for row, reference in zip(fresh, reused, strict=True):
+            self.assertEqual(replace(row, ms=reference.ms), reference)
+            self.assertGreater(row.ms, 0)
+            self.assertGreater(row.work.searches, 0)
+
+    def test_fresh_uses_median_of_worker_timings(self):
+        sample = Sample("prefix", 100, 1, PlanningWork(searches=1), 8)
+        responses = [json.dumps(asdict(replace(sample, ms=t))) for t in (8, 2, 30)]
+        with patch("subprocess.check_output", side_effect=responses):
+            self.assertEqual(next(measure_fresh(self.profile, 3)), sample)
+
+    def test_invalid_arguments(self):
+        for args in (["--mode", "unknown"], ["--mode", "fresh", "--repeats", "0"]):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, "-m", "examples.calibrate_planning", "profile.json", *args],
+                    capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1],
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(args[-2], result.stderr)
 
 
 @unittest.skipUnless(find_spec("numpy"), "Fitting search rates requires NumPy")
