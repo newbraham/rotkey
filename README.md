@@ -98,6 +98,10 @@ reuse intermediate rotations of its own input. All stages share the layout
 and keys. See [shared rotations and masks](docs/optimization.md#shared-rotations-and-masks)
 for the cost model and a complete OpenFHE example.
 
+Use [`estimate_memory(joint)`](docs/memory.md) to estimate the peak
+coefficient storage of live ciphertexts in that evaluator. The
+rotation-key budget stays separate.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh
