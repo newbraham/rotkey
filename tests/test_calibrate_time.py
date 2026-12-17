@@ -4,15 +4,56 @@ import subprocess
 import sys
 import unittest
 from importlib.util import find_spec
+from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from examples.calibrate_time import combine
+from examples.calibrate_time import TimedContext, combine
+from examples.measure_queries import evaluate
 from rotkey import estimate_ckks, plan
-from rotkey.joint import optimize_joint
+from rotkey.joint import Stage, optimize_joint
 from rotkey.timing import TimeProfile, estimate_time
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_square_stays_in_query_base_and_changes_stage_rates(self):
+        elapsed = level = 0
+
+        def spend(ms, result):
+            nonlocal elapsed
+            elapsed += ms * 1_000_000
+            return result
+
+        def multiply(left, right):
+            nonlocal level
+            if left is right:
+                level = 1
+                return spend(11, object())
+            return spend(3 + level, object())
+
+        plain = SimpleNamespace(SetLength=lambda n: None, GetRealPackedValue=lambda: spend(7, []))
+        cc = SimpleNamespace(
+            MakeCKKSPackedPlaintext=lambda data: data,
+            Encrypt=lambda key, data: spend(5, object()),
+            EvalRotate=lambda value, key: spend(4 + level, object()),
+            EvalMult=multiply,
+            EvalAdd=lambda a, b: spend(1 + level, object()),
+            Decrypt=lambda key, value: plain,
+        )
+        stages = [Stage((0, 7), ((1, 0, 1), (3, 1, 2), (7, 3, 4)))] * 2
+        tables = [{0: object(), 7: object()} for _ in stages]
+        timed = TimedContext(cc, stages)
+        pair = SimpleNamespace(publicKey=None, secretKey=None)
+        with patch("examples.calibrate_time.perf_counter_ns", lambda: elapsed):
+            for _ in range(2):
+                level = 0
+                evaluate(timed, pair, stages, tables, SimpleNamespace(tolist=list))
+        self.assertEqual(timed.rates(elapsed, 2), (23, [
+            dict(rotation_ms=4, mask_product_ms=3, addition_ms=1),
+            dict(rotation_ms=5, mask_product_ms=4, addition_ms=2),
+        ]))
+
     def test_median_is_per_coefficient_and_per_stage(self):
         rows = [
             dict(key_ms=key, stages=[dict(rotation_ms=first), dict(rotation_ms=second)])
@@ -37,7 +78,7 @@ class CalibrationTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("ROTKEY_TEST_OPENFHE") == "1", "OpenFHE tests are opt-in")
     @unittest.skipUnless(find_spec("numpy") and find_spec("openfhe"), "Requires NumPy and OpenFHE")
     def test_profile_prices_an_unseen_plan(self):
-        for depth, mode in ((2, "isolated"), (3, "isolated"), (2, "interleaved"), (3, "interleaved")):
+        for mode, depth in product(("isolated", "interleaved", "circuit"), (2, 3)):
             with self.subTest(depth=depth, mode=mode):
                 result = self.calibrate(depth, 1, mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
