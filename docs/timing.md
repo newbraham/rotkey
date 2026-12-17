@@ -26,8 +26,29 @@ change the process count.
 
 The default `--mode isolated` times each primitive on repeated operands.
 Use `--mode interleaved` to rotate, multiply and add in sequence with
-six rotation keys. Both modes use the same cost formula. Choose a mode
-on development cases before evaluating new workloads.
+six rotation keys.
+
+Use `--mode circuit` for a profile that includes rotation reuse and the
+evaluation order of [the OpenFHE example](repeated-queries.md).
+
+```sh
+python -m examples.calibrate_time --machine "local CPU" --depth 2 --mode circuit > linear.json
+python -m examples.calibrate_time --machine "local CPU" --depth 3 --mode circuit > squared.json
+```
+
+Each worker encrypts three fresh synthetic inputs. The first stage makes
+31 rotations and uses 25 masks. At depth 3 a square leads into a second
+stage with 19 rotations and 17 masks. Some intermediate rotations feed
+several children and never receive a mask. The worker checks every
+decrypted output against the same transform in cleartext.
+
+For each stage, divide the time spent rotating, multiplying by masks
+and adding by the corresponding operation counts. The remaining time
+per input covers packing, encryption, the square if present, decryption,
+output and loop overhead. Generating keys and preparing masks stay in
+setup. All three modes produce the same profile format and use the same
+cost formula. Select the mode on development cases before predicting new
+workloads. Short queries and changes in machine load can affect the fit.
 
 Recalibrate if the machine, software, parallelism or operation sequence
 changes. The estimator checks CKKS dimensions, thread count and number

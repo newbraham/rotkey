@@ -9,9 +9,9 @@ from importlib.metadata import version
 from statistics import median
 from time import perf_counter_ns
 
-from examples.measure_queries import SLOTS, THREADS, prefix_plan
+from examples.measure_queries import SLOTS, THREADS, check_output, evaluate, prefix_plan
 from rotkey import estimate_ckks, plan
-from rotkey.joint import optimize_joint
+from rotkey.joint import Stage, optimize_joint
 
 
 def duration(call, repeats=1):
@@ -50,35 +50,94 @@ def interleaved_stage(cc, value, plain, shifts):
     return total, rates
 
 
-def sample(depth, mode):
+class TimedContext:
+    def __init__(self, cc, stages):
+        self.cc = cc
+        self.times = [dict(rotation_ms=[], mask_product_ms=[], addition_ms=[]) for _ in stages]
+
+    def __getattr__(self, name):
+        return getattr(self.cc, name)
+
+    def Encrypt(self, public_key, plain):
+        self.index = 0
+        return self.cc.Encrypt(public_key, plain)
+
+    def record(self, name, operation, left, right):
+        start = perf_counter_ns()
+        result = operation(left, right)
+        self.times[self.index][name].append(perf_counter_ns() - start)
+        return result
+
+    def EvalRotate(self, value, key):
+        return self.record("rotation_ms", self.cc.EvalRotate, value, key)
+
+    def EvalMult(self, value, other):
+        if value is other:
+            self.index += 1
+            return self.cc.EvalMult(value, other)
+        return self.record("mask_product_ms", self.cc.EvalMult, value, other)
+
+    def EvalAdd(self, left, right):
+        return self.record("addition_ms", self.cc.EvalAdd, left, right)
+
+    def rates(self, elapsed, queries):
+        stages = []
+        for times in self.times:
+            rates = {}
+            for name, durations in times.items():
+                total = sum(durations)
+                elapsed -= total
+                rates[name] = total / len(durations) / 1e6
+            stages.append(rates)
+        return elapsed / queries / 1e6, stages
+
+
+def circuit_queries(cc, pair, layout, keys, depth):
     import numpy as np
-    import openfhe as fhe
 
-    def context():
-        params = fhe.CCParamsCKKSRNS()
-        params.SetBatchSize(SLOTS)
-        params.SetMultiplicativeDepth(depth)
-        params.SetScalingModSize(50)
-        params.SetRingDim(16384)
-        cc = fhe.GenCryptoContext(params)
-        for feature in (fhe.PKE, fhe.KEYSWITCH, fhe.LEVELEDSHE):
-            cc.Enable(feature)
-        pair = cc.KeyGen()
-        if depth == 3:
-            cc.EvalMultKeyGen(pair.secretKey)
-        return cc, pair
+    size = len(layout)
+    stages = []
+    tables = []
+    for width in (8, 4)[:depth - 1]:
+        steps = tuple((k + parent, parent, k) for k in keys for parent in range(min(k, width)))
+        offsets = (0,) + tuple(dst for dst, _, _ in steps if dst >= width)
+        stages.append(Stage(offsets, steps))
+        masks = {}
+        for k in offsets:
+            mask = np.zeros(SLOTS)
+            mask[:size - k] = 1 / len(offsets)
+            masks[k] = cc.MakeCKKSPackedPlaintext(mask.tolist())
+        tables.append(masks)
 
-    if estimate_ckks(plan(SLOTS, [1]), threads=THREADS).threads != THREADS:
-        raise RuntimeError("OMP_THREAD_LIMIT must allow four threads")
-    setup, (cc, pair) = duration(context)
-    keys = [1, 2, 4, 8, 16, 32]
-    batch, _ = duration(lambda: cc.EvalRotateKeyGen(pair.secretKey, keys))
-    size = 3584
-    layout = np.arange(size)
+    rng = np.random.default_rng(0)
+    timed = TimedContext(cc, stages)
+    elapsed = 0
+    queries = 3
+    for _ in range(queries):
+        x = rng.uniform(-1, 1, size)
+        expected = x
+        for index, stage in enumerate(stages):
+            if index:
+                expected = expected**2
+            padded = np.pad(expected, (0, max(stage.offsets)))
+            expected = sum(padded[k:k + size] for k in stage.offsets) / len(stage.offsets)
+
+        before = perf_counter_ns()
+        data = np.zeros(SLOTS)
+        data[layout] = x.ravel()
+        values, _ = evaluate(timed, pair, stages, tables, data)
+        decoded = np.asarray(values)
+        logical = decoded[layout].reshape(x.shape)
+        elapsed += perf_counter_ns() - before
+        check_output(decoded, logical, layout, expected)
+    return timed.rates(elapsed, queries)
+
+
+def micro_query(cc, pair, layout, plain, shifts, depth, mode):
+    import numpy as np
+
+    size = len(layout)
     x = np.linspace(0.1, 0.9, size)
-    shifts = keys * 4
-    mask = [1.0 if mode == "isolated" else 1 / len(shifts)] * SLOTS
-    encoding, plain = duration(lambda: cc.MakeCKKSPackedPlaintext(mask), 20)
 
     def encrypt():
         packed = np.zeros(SLOTS)
@@ -109,6 +168,42 @@ def sample(depth, mode):
     decrypt, (decoded, result) = duration(read, 5)
     np.testing.assert_allclose(decoded, expected, atol=1e-5, rtol=0)
     np.testing.assert_allclose(result, expected[:size], atol=1e-5, rtol=0)
+    return query + decrypt, stages
+
+
+def sample(depth, mode):
+    import numpy as np
+    import openfhe as fhe
+
+    def context():
+        params = fhe.CCParamsCKKSRNS()
+        params.SetBatchSize(SLOTS)
+        params.SetMultiplicativeDepth(depth)
+        params.SetScalingModSize(50)
+        params.SetRingDim(16384)
+        cc = fhe.GenCryptoContext(params)
+        for feature in (fhe.PKE, fhe.KEYSWITCH, fhe.LEVELEDSHE):
+            cc.Enable(feature)
+        pair = cc.KeyGen()
+        if depth == 3:
+            cc.EvalMultKeyGen(pair.secretKey)
+        return cc, pair
+
+    if estimate_ckks(plan(SLOTS, [1]), threads=THREADS).threads != THREADS:
+        raise RuntimeError("OMP_THREAD_LIMIT must allow four threads")
+    setup, (cc, pair) = duration(context)
+    keys = [1, 2, 4, 8, 16, 32]
+    batch, _ = duration(lambda: cc.EvalRotateKeyGen(pair.secretKey, keys))
+    size = 3584
+    layout = np.arange(size)
+    shifts = keys * 4
+    mask = [1.0 if mode == "isolated" else 1 / len(shifts)] * SLOTS
+    encoding, plain = duration(lambda: cc.MakeCKKSPackedPlaintext(mask), 20)
+
+    if mode == "circuit":
+        query, stages = circuit_queries(cc, pair, layout, keys, depth)
+    else:
+        query, stages = micro_query(cc, pair, layout, plain, shifts, depth, mode)
     mapping = tuple(range(size))
     edges = [(i, (i + k) % size) for k in range(12) for i in range(size)]
     weights = [1 / 12] * len(edges)
@@ -125,7 +220,7 @@ def sample(depth, mode):
 
     construction, _ = duration(masks, 3)
     return dict(setup_base_ms=setup, key_ms=batch / len(keys), mask_ms=encoding,
-                mask_edge_ms=construction / len(edges), query_base_ms=query + decrypt,
+                mask_edge_ms=construction / len(edges), query_base_ms=query,
                 stages=stages)
 
 
@@ -178,7 +273,7 @@ def main():
     parser.add_argument("--depth", required=True, type=int, choices=(2, 3))
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--machine", required=True, help="machine label for this profile")
-    parser.add_argument("--mode", choices=("isolated", "interleaved"), default="isolated")
+    parser.add_argument("--mode", choices=("isolated", "interleaved", "circuit"), default="isolated")
     parser.add_argument("--sample", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.machine.strip():
