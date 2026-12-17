@@ -88,3 +88,7 @@ within the limits does not prove infeasibility. Planning rates are
 estimates learned from earlier search kernels. Measure the full session
 on your machine, especially when the predicted difference is small.
 Omit the cost options to keep the original `joint` objective.
+
+See [the OpenFHE comparison](cost-validation.md) for measurements of
+eight held-out applications and the cases where planning cost outweighed
+the savings.
