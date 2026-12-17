@@ -67,6 +67,21 @@ python -m examples.calibrate_planning linear.json > linear-search.json
 python -m examples.calibrate_planning squared.json > squared-search.json
 ```
 
+The default mode, `reuse`, builds plans repeatedly in one Python process.
+If your application builds one plan per process, as
+[`measure_queries`](repeated-queries.md) does, calibrate the first build
+instead. Keep the two profiles in separate files.
+
+```sh
+python -m examples.calibrate_planning linear.json --mode fresh > linear-first.json
+python -m examples.calibrate_planning squared.json --mode fresh > squared-first.json
+```
+
+In `fresh` mode each timed build runs in a new interpreter. The timer
+starts after imports, support construction and the key budget calculation.
+Starting interpreters makes calibration slower (360 processes per profile
+at the default settings). Pricing a plan still uses the same formula.
+
 The calibrator builds 60 synthetic supports per profile. It varies the
 offsets, density and key budget, then times both strategies three times
 per support. Use `--repeats` to change that count. A separate pass counts
