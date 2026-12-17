@@ -81,6 +81,46 @@ def _print_optimization(result: Optimization, as_json: bool) -> None:
         print(f"Budget shortfall: {result.shortfall_bytes} bytes")
 
 
+def _cost_plan(args, shape, stages, layouts):
+    from rotkey.cost import optimize_cost
+    from rotkey.timing import TimeProfile
+
+    try:
+        profile = TimeProfile.from_dict(json.loads(args.profile.read_text(encoding="utf-8")))
+    except (TypeError, KeyError, ValueError) as error:
+        raise ValueError(f"invalid timing profile ({error})") from error
+    for key, value in _settings(args).items():
+        if value != getattr(profile, key):
+            raise ValueError(f"{key} does not match the timing profile")
+    result = optimize_cost(
+        args.slots, shape, stages, profile=profile, queries=args.queries,
+        memory_budget=args.memory_budget, intermediate_budget=args.intermediate_budget,
+        layouts=layouts, max_candidates=args.max_candidates,
+    )
+    selected = result.selected
+    try:
+        total = selected.time.total_ms(args.queries)
+        average = selected.time.average_ms(args.queries)
+    except OverflowError as error:
+        raise ValueError("estimated query time exceeds the numeric range") from error
+    if args.json:
+        print(json.dumps(dict(asdict(result), environment=profile.environment,
+                              queries=args.queries, total_ms=total, average_ms=average),
+                         allow_nan=False))
+        return
+    print(f"Profile: {profile.environment}")
+    print(f"Strategy: {selected.strategy}")
+    print(f"Total (Q={args.queries}): {total:.4f} ms")
+    print(f"Average: {average:.4f} ms/query")
+    print(f"Planning: {result.planning_ms:.4f} ms")
+    print(f"Setup: {selected.time.setup_ms:.4f} ms")
+    print(f"Query: {selected.time.query_ms:.4f} ms")
+    print(f"Rotation-key RSS estimate: {selected.plan.estimate.rss_bytes} bytes")
+    print(f"Peak ciphertext coefficients: {selected.memory.peak_bytes} bytes")
+    print(f"Frontier: {len(result.frontier)}")
+    _print_joint(selected.plan)
+
+
 def _joint(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
         prog="rotkey joint",
@@ -91,7 +131,15 @@ def _joint(argv: list[str]) -> None:
     parser.add_argument(
         "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
     )
+    parser.add_argument("--profile", type=Path, help="timing profile JSON for cost-based planning")
+    parser.add_argument("--queries", type=int, help="positive number of queries sharing one setup")
+    parser.add_argument("--intermediate-budget", type=_budget, help="peak ciphertext coefficient bytes")
+    parser.add_argument("--max-candidates", type=int, help="stop after this many candidate plans")
     args = parser.parse_args(argv)
+    cost = any(x is not None for x in (args.profile, args.queries, args.intermediate_budget,
+                                       args.max_candidates))
+    if cost and (args.profile is None or args.queries is None):
+        parser.error("cost-based planning requires both --profile and --queries")
     try:
         workload = json.loads(args.workload.read_text(encoding="utf-8"))
         if not isinstance(workload, dict) or workload.keys() not in (
@@ -114,6 +162,9 @@ def _joint(argv: list[str]) -> None:
             not isinstance(layouts, list) or any(not isinstance(layout, list) for layout in layouts)
         ):
             raise ValueError("layouts must be a JSON array of slot mapping arrays")
+        if cost:
+            _cost_plan(args, tuple(shape), stages, layouts)
+            return
         result = optimize_joint(
             args.slots, tuple(shape), stages, memory_budget=args.memory_budget,
             layouts=layouts, **_settings(args),
@@ -125,6 +176,10 @@ def _joint(argv: list[str]) -> None:
         print(json.dumps(asdict(result)))
         return
 
+    _print_joint(result)
+
+
+def _print_joint(result) -> None:
     print("Layout:", ", ".join(map(str, result.layout)))
     print("Keys:", ", ".join(map(str, result.keys)) or "none")
     print(f"Operations: {result.operations}")
