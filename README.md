@@ -102,6 +102,23 @@ Use [`estimate_memory(joint)`](docs/memory.md) to estimate the peak
 coefficient storage of live ciphertexts in that evaluator. The
 rotation-key budget stays separate.
 
+## Choose a plan for repeated queries
+
+With a [timing profile](docs/timing.md), rotkey can choose a plan for the
+number of queries that share one setup. It charges for planning, generating
+keys, preparing masks and running the queries.
+
+```sh
+rotkey joint --slots 8 --workload examples/cost.json --memory-budget 48MiB \
+  --profile examples/time-profile.json --queries 4 --intermediate-budget 16MiB --json
+```
+
+The [illustrative profile](examples/time-profile.json) makes one key cheaper
+for a single query. A second key saves one rotation per query and pays for
+itself on the fourth. See [the cost planner](docs/cost.md) for the Python
+API, memory limits and alternative plans. Calibrate on your target machine
+before using the predicted times.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh

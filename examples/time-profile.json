@@ -1,0 +1,32 @@
+{
+  "environment": "Illustrative rates in ms",
+  "slots": 8,
+  "ring_dimension": 16384,
+  "depth": 2,
+  "scale_bits": 50,
+  "threads": 1,
+  "prefix": {
+    "fixed_ms": 1,
+    "edge_ms": 0,
+    "layout_ms": 0,
+    "layout_edge_ms": 0
+  },
+  "joint": {
+    "fixed_ms": 1,
+    "edge_ms": 0,
+    "layout_ms": 0,
+    "layout_edge_ms": 0
+  },
+  "setup_base_ms": 0,
+  "key_ms": 3,
+  "mask_ms": 0,
+  "mask_edge_ms": 0,
+  "query_base_ms": 0,
+  "stages": [
+    {
+      "rotation_ms": 1,
+      "mask_product_ms": 1,
+      "addition_ms": 0
+    }
+  ]
+}
