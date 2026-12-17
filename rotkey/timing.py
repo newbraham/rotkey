@@ -234,20 +234,25 @@ def estimate_time(
                 raise ValueError(f"{field.name} must be nonnegative")
             if profile.search is not None:
                 planning += count * _exact(getattr(profile.search, f"{field.name}_ms"))
+    counts = ((len(stage.steps), len(stage.offsets)) for stage in plan.stages)
+    setup, query = _execution_costs(profile, edges, len(plan.keys), counts)
+    return TimeEstimate(float(planning), setup, query)
+
+
+def _execution_costs(profile, edges, keys, counts):
     masks = 0
     query = _exact(profile.query_base_ms)
-    for stage, rate in zip(plan.stages, profile.stages, strict=True):
-        count = len(stage.offsets)
+    for (rotations, count), rate in zip(counts, profile.stages, strict=True):
         if not count:
             raise ValueError("each stage requires at least one mask")
         masks += count
-        query += len(stage.steps) * _exact(rate.rotation_ms)
+        query += rotations * _exact(rate.rotation_ms)
         query += count * _exact(rate.mask_product_ms)
         query += (count - 1) * _exact(rate.addition_ms)
     if edges < masks:
         raise ValueError("each mask requires at least one edge")
     setup = (
-        _exact(profile.setup_base_ms) + len(plan.keys) * _exact(profile.key_ms)
+        _exact(profile.setup_base_ms) + keys * _exact(profile.key_ms)
         + masks * _exact(profile.mask_ms) + edges * _exact(profile.mask_edge_ms)
     )
-    return TimeEstimate(float(planning), float(setup), float(query))
+    return float(setup), float(query)

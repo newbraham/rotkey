@@ -202,6 +202,51 @@ def _longest(stage):
     return max(depth.values())
 
 
+def _shape(slots, shape):
+    _validate_slots(slots)
+    rows, cols = shape
+    if type(rows) is not int or type(cols) is not int:
+        raise TypeError("shape must contain two integers")
+    size = rows * cols
+    if min(rows, cols) <= 0 or size > slots:
+        raise ValueError("shape must be positive and fit in slots")
+    return rows, cols
+
+
+def _edges(size, stages):
+    edges = []
+    for stage in stages:
+        group = []
+        for d, s in stage:
+            if type(d) is not int or type(s) is not int:
+                raise TypeError("edge indices must be integers")
+            if not (0 <= d < size and 0 <= s < size):
+                raise ValueError("edge index out of range")
+            group.append((d, s))
+        edges.append(group)
+    if not edges or not all(edges):
+        raise ValueError("provide one or more nonempty stages")
+    return edges
+
+
+def _checked_layouts(slots, rows, cols, layouts):
+    size = rows * cols
+    if layouts is None:
+        layouts = _layouts(slots, rows, cols)
+    seen = set()
+    for candidate in layouts:
+        layout = tuple(candidate)
+        if any(type(i) is not int for i in layout):
+            raise TypeError("slot indices must be integers")
+        if (len(layout) != size or len(set(layout)) != size
+                or any(i < 0 or i >= slots for i in layout)):
+            raise ValueError("layout must assign a distinct slot to every logical item")
+        if layout in seen:
+            continue
+        seen.add(layout)
+        yield layout
+
+
 def optimize_joint(
     slots: int, shape: tuple[int, int], stages: Iterable[Iterable[tuple[int, int]]], *,
     memory_budget: int, depth: int = 2, scale_bits: int = 50,
@@ -218,13 +263,7 @@ def optimize_joint(
     The search is heuristic. The byte budget covers estimated rotation-key
     RSS only. Custom layouts replace the compact and padded stride candidates.
     """
-    _validate_slots(slots)
-    rows, cols = shape
-    if type(rows) is not int or type(cols) is not int:
-        raise TypeError("shape must contain two integers")
-    size = rows * cols
-    if min(rows, cols) <= 0 or size > slots:
-        raise ValueError("shape must be positive and fit in slots")
+    rows, cols = _shape(slots, shape)
     if type(memory_budget) is not int:
         raise TypeError("memory_budget must be an integer number of bytes")
     if memory_budget < 0:
@@ -234,33 +273,9 @@ def optimize_joint(
         return _estimate_for_keys(slots, n, depth, scale_bits, ring_dimension, threads)
 
     estimate(0)
-    edges = []
-    for stage in stages:
-        group = []
-        for d, s in stage:
-            if type(d) is not int or type(s) is not int:
-                raise TypeError("edge indices must be integers")
-            if not (0 <= d < size and 0 <= s < size):
-                raise ValueError("edge index out of range")
-            group.append((d, s))
-        edges.append(group)
-    if not edges or not all(edges):
-        raise ValueError("provide one or more nonempty stages")
-
+    edges = _edges(rows * cols, stages)
     best = score = None
-    if layouts is None:
-        layouts = _layouts(slots, rows, cols)
-    seen = set()
-    for candidate in layouts:
-        layout = tuple(candidate)
-        if any(type(i) is not int for i in layout):
-            raise TypeError("slot indices must be integers")
-        if (len(layout) != size or len(set(layout)) != size
-                or any(i < 0 or i >= slots for i in layout)):
-            raise ValueError("layout must assign a distinct slot to every logical item")
-        if layout in seen:
-            continue
-        seen.add(layout)
+    for layout in _checked_layouts(slots, rows, cols, layouts):
         groups = [tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
                   for stage in edges]
         masks = sum(map(len, groups))
