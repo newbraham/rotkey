@@ -219,7 +219,7 @@ def _certify(argv: list[str]) -> None:
         help="comma-separated positive integers or fractions for (keys, rot1, mask1, ...)",
     )
     parser.add_argument(
-        "--bound", choices=("path", "combined"), default="path",
+        "--bound", choices=("path", "combined", "suffix"), default="path",
         help="lower bound used during pruning (default: path)",
     )
     args = parser.parse_args(argv)

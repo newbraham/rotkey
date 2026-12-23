@@ -51,6 +51,28 @@ class CertifyCommandTests(unittest.TestCase):
         stats = result["stats"]
         self.assertEqual(stats["pruned"], stats["base_pruned"] + stats["strengthened_pruned"])
 
+    def test_suffix_prunes_more_key_sets_and_preserves_the_frontier(self):
+        path = self.write_workload({
+            "shape": [1, 16],
+            "stages": [[[0, 5], [0, 12]], [[0, 2]]],
+            "layouts": [list(range(16))],
+        })
+
+        def certificate(bound):
+            proc = self.run_cli(path, "--depth", "3", "--weights", "4,2,1,3,1",
+                                "--bound", bound, "--json", slots="16", budget="12MiB")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+
+        combined = certificate("combined")
+        suffix = certificate("suffix")
+        self.assertEqual(suffix["bound"], "suffix")
+        self.assertEqual(suffix["frontier"], combined["frontier"])
+        self.assertEqual(suffix["radius_squared"], "3/2")
+        self.assertLess(suffix["stats"]["solved"], combined["stats"]["solved"])
+        self.assertGreater(suffix["stats"]["strengthened_pruned"],
+                           combined["stats"]["strengthened_pruned"])
+
     def test_universal_certificate_text_and_json(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
         text = self.run_cli(example)
