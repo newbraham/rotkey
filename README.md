@@ -104,6 +104,16 @@ rotation-key budget stays separate.
 
 ## Choose a plan for repeated queries
 
+Use [`rotkey joint --fast`](docs/optimization.md#planning-without-a-timing-profile)
+to count keys once and rotations and masks per query. It returns the same
+plan format as `joint`. This heuristic can miss cheaper plans, especially
+when the offsets are irregular.
+
+```sh
+rotkey joint --fast --slots 8 --threads 1 --memory-budget 8MiB \
+  --queries 4 --workload examples/joint.json --json
+```
+
 With a [timing profile](docs/timing.md), rotkey can choose a plan for the
 number of queries that share one setup. It charges for planning, generating
 keys, preparing masks and running the queries.

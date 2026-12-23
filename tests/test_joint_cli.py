@@ -14,6 +14,25 @@ class JointCommandTests(unittest.TestCase):
             text=True, capture_output=True,
         )
 
+    def test_fast_uses_joint_json_and_accepts_queries_without_a_profile(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
+        proc = self.run_cli(example, "--fast", "--queries", "4", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["keys"], [4])
+        self.assertEqual(result["operations"], 1)
+        self.assertEqual(result["stages"][0]["steps"], [[4, 0, 4]])
+
+    def test_fast_rejects_invalid_queries_and_profile_options(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
+        for flag, value in [("--queries", "0"), ("--profile", "profile.json"),
+                            ("--intermediate-budget", "1MiB"), ("--max-candidates", "2")]:
+            with self.subTest(flag=flag):
+                proc = self.run_cli(example, "--fast", flag, value)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("rotkey joint: error:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
     def test_example_text_output(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
         proc = self.run_cli(example)

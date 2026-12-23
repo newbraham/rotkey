@@ -10,7 +10,7 @@ from rotkey._ckks import _estimate_for_keys
 from rotkey._search import MAX_STEPS, StepLimitError
 from rotkey.joint import (
     JointPlan, Stage, _checked_layouts, _connect, _edges, _from_paths, _key_sets,
-    _long_chains, _shape, _signed,
+    _long_chains, _representative_edges_by_displacement, _shape, _signed,
 )
 from rotkey.memory import MemoryEstimate, estimate_memory
 from rotkey.timing import (
@@ -134,12 +134,6 @@ def _next_layout_floor(profile, edges, edge_count, queries):
     rates = (profile.search or profile).joint
     extra = _exact(rates.layout_ms) + edge_count * _exact(rates.layout_edge_ms)
     return _exact(setup) + queries * _exact(query) + extra
-
-
-def _representative_edges_by_displacement(rows, cols, edges):
-    row = [i // cols for i in range(rows * cols)]
-    return [list({(s - d, row[s] - row[d]): (d, s) for d, s in stage}.values())
-            for stage in edges]
 
 
 def _dominates(a, b):

@@ -229,6 +229,12 @@ def _edges(size, stages):
     return edges
 
 
+def _representative_edges_by_displacement(rows, cols, edges):
+    row = [i // cols for i in range(rows * cols)]
+    return [list({(s - d, row[s] - row[d]): (d, s) for d, s in stage}.values())
+            for stage in edges]
+
+
 def _checked_layouts(slots, rows, cols, layouts):
     size = rows * cols
     if layouts is None:
