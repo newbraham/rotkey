@@ -9,8 +9,8 @@ from itertools import chain, pairwise
 from math import gcd
 
 from rotkey._ckks import _estimate_for_keys
-from rotkey._search import MAX_STEPS, InfeasibleError
-from rotkey.certified import _counts, _rational
+from rotkey._objective import count_vector, rational
+from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 from rotkey.joint import (
     JointPlan, Stage, _checked_layouts, _edges, _representative_edges_by_displacement,
     _shape, _signed,
@@ -152,7 +152,7 @@ def optimize_fast(
     if first is None:
         raise ValueError("provide at least one layout")
     size = 1 + 2 * len(edges)
-    prices = (1,) * size if weights is None else tuple(map(_rational, weights))
+    prices = (1,) * size if weights is None else tuple(map(rational, weights))
     if len(prices) != size or any(price <= 0 for price in prices):
         raise ValueError(f"provide {size} positive weights")
     effective = (prices[0], *(price * queries for price in prices[1:]))
@@ -169,7 +169,7 @@ def optimize_fast(
         edges = _representative_edges_by_displacement(rows, cols, edges)
 
     def rank(width, calls, masks):
-        counts = _counts(width, calls, masks)
+        counts = count_vector(width, calls, masks)
         return sum(w * n for w, n in zip(effective, counts)), counts
 
     best = best_rank = None
@@ -204,7 +204,7 @@ def optimize_fast(
                     break
 
     if best is None:
-        raise InfeasibleError("no candidate fits the explicit step limit")
+        raise StepLimitError("no candidate fits the explicit step limit")
     layout, used, operations, trees = best
     keys = tuple(sorted(_signed(key, slots) for key in used))
     return JointPlan(slots, layout, keys, estimate(len(keys)), operations, tuple(trees))

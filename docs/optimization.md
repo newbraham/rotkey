@@ -238,9 +238,11 @@ expanding the winning plan and skips candidates above one million steps.
 
 The search can miss a feasible plan or a lower score. The score gives
 neither a time prediction nor a certificate of optimality. The budget
-covers estimated rotation-key RSS. If no candidate fits the budget and
-step limit, `optimize_fast` raises `InfeasibleError` and the CLI exits
-with status `1`. Invalid arguments give status `2`.
+covers estimated rotation-key RSS. If the budget cannot fit a required
+key, `optimize_fast` raises `rotkey.InfeasibleError`. If all candidates
+exceed the step limit, it raises `rotkey.StepLimitError`, a subclass of
+`InfeasibleError`. The CLI exits with status `1` in both cases and
+status `2` for invalid arguments.
 Allow at least $2s-1$ levels of depth
 for $s$ stages with a square between stages. Use the
 [cost planner](cost.md) for a timing profile, an intermediate memory

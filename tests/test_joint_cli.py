@@ -5,11 +5,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rotkey import estimate_ckks, plan
+
 
 class JointCommandTests(unittest.TestCase):
-    def run_cli(self, path, *args, budget="8MiB"):
+    def run_cli(self, path, *args, budget="8MiB", slots=8):
         return subprocess.run(
-            [sys.executable, "-m", "rotkey", "joint", "--slots", "8", "--threads", "1",
+            [sys.executable, "-m", "rotkey", "joint", "--slots", str(slots), "--threads", "1",
              "--memory-budget", budget, "--workload", str(path), *args],
             text=True, capture_output=True,
         )
@@ -32,6 +34,20 @@ class JointCommandTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn("rotkey joint: error:", proc.stderr)
                 self.assertNotIn("Traceback", proc.stderr)
+
+    def test_fast_step_limit_exits_with_status_one(self):
+        slots = 1 << 26
+        cap = estimate_ckks(plan(slots, [1]), ring_dimension=2 * slots, threads=1)
+        workload = {"shape": [1, 3], "stages": [[[0, 1], [0, 2]]], "layouts": [[0, 1, slots // 2]]}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "joint.json")
+            path.write_text(json.dumps(workload), encoding="utf-8")
+            proc = self.run_cli(path, "--fast", "--json", "--ring-dimension", str(2 * slots),
+                                slots=slots, budget=str(cap.rss_bytes))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("step limit", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(proc.stdout, "")
 
     def test_example_text_output(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
