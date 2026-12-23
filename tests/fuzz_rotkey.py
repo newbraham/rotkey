@@ -7,19 +7,16 @@ from fractions import Fraction
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import atheris
 
 with atheris.instrument_imports(include=["rotkey"]):
-    from examples.measure_queries import evaluate
     from rotkey import PlanningWork, estimate_ckks, optimize, plan
     from rotkey.__main__ import main
     from rotkey.certified import certify
     from rotkey.cost import optimize_cost
     from rotkey.joint import optimize_joint
-    from rotkey.memory import estimate_memory
     from rotkey.timing import (
         PlanningTiming,
         SearchTiming,
@@ -28,7 +25,7 @@ with atheris.instrument_imports(include=["rotkey"]):
         TimeProfile,
         estimate_time,
     )
-    from tests.test_memory import Trace
+    from tests._helpers import budget, counts_vector, dominates, verify_memory_matches_trace
 
 
 def check_paths(result, slots, offsets):
@@ -38,21 +35,6 @@ def check_paths(result, slots, offsets):
         assert sum(path) % slots == offset % slots
     assert set(result.keys) == {step for path in result.paths for step in path}
     assert result.operations == sum(map(len, result.paths))
-
-
-def budget(slots, keys, *, depth=2):
-    return estimate_ckks(plan(slots, range(keys + 1)), depth=depth, threads=1).rss_bytes
-
-
-def counts_vector(joint):
-    return (
-        len(joint.keys),
-        *(value for stage in joint.stages for value in (len(stage.steps), len(stage.offsets))),
-    )
-
-
-def dominates(left, right):
-    return all(a <= b for a, b in zip(left, right, strict=True))
 
 
 def verify_joint_execution(result, stages):
@@ -75,31 +57,6 @@ def verify_joint_execution(result, stages):
         assert not expected
     assert set(calls) == set(result.keys)
     assert len(calls) == result.operations
-
-
-def verify_memory_matches_trace(selected):
-    trace = Trace()
-    pair = SimpleNamespace(publicKey=None, secretKey=None)
-    tables = [dict.fromkeys(stage.offsets) for stage in selected.stages]
-    evaluate(trace, pair, selected.stages, tables, SimpleNamespace(tolist=list))
-    assert not trace.live
-
-    usage = estimate_memory(selected)
-
-    def size(counts):
-        limbs = sum((selected.estimate.depth + 2 - level) * n for level, n in counts.items())
-        return 16 * selected.estimate.ring_dimension * limbs
-
-    for stage, calls in zip(usage.stages, trace.stages, strict=True):
-        peak = max(calls, key=size)
-        assert stage.peak_bytes == size(peak)
-        assert stage.peak_live == max(c.total() for c in calls)
-        assert stage.peak_by_level == tuple(sorted(peak.items()))
-    all_calls = [call for calls in trace.stages for call in calls]
-    assert usage.peak_bytes == max(map(size, all_calls))
-    assert usage.peak_live == max(c.total() for c in all_calls)
-    assert usage.peak_by_level == tuple(sorted(max(all_calls, key=size).items()))
-    return usage
 
 
 def exact_cost(weights, queries, vector):
