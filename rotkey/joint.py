@@ -263,12 +263,6 @@ def _edges(size, stages, *, regular_cols=None):
     return edges
 
 
-def _representative_edges_by_displacement(rows, cols, edges):
-    row = [i // cols for i in range(rows * cols)]
-    return [list({(s - d, row[s] - row[d]): (d, s) for d, s in stage}.values())
-            for stage in edges]
-
-
 def _checked_layouts(slots, rows, cols, layouts):
     if layouts is None:
         yield from _layouts(slots, rows, cols)
