@@ -103,6 +103,26 @@ class CostTests(unittest.TestCase):
         self.assertEqual(result, optimize_cost(8, (1, 4), support,
                                                layouts=[range(4), range(1, 5)], **options))
 
+    def test_row_and_column_scan_each_stride_once(self):
+        edges = [[(0, 2), (2, 0), (0, 2)]]
+        options = dict(profile=profile(), queries=4, memory_budget=10**8)
+        expected = optimize_cost(8, (1, 3), edges, layouts=[range(3), (0, 2, 4)], **options)
+        for shape in [(1, 3), (3, 1)]:
+            with self.subTest(shape=shape):
+                self.assertEqual(optimize_cost(8, shape, map(iter, edges), **options), expected)
+
+    def test_repeated_displacements_keep_full_edge_cost_and_destination_fan_in(self):
+        rates = replace(profile(16), joint=PlanningTiming(0, 1, 1, 0),
+                        prefix=PlanningTiming(0, 1, 0, 0), mask_edge_ms=2)
+        edges = [(1, 2), (0, 1), (0, 2), (0, 2), (1, 1)]
+        for limit, planning, setup in [(None, 6, 13), (1, 5, 16)]:
+            with self.subTest(limit=limit):
+                result = optimize_cost(16, (2, 3), [iter(edges)], profile=rates, queries=1,
+                                       memory_budget=10**8, max_candidates=limit)
+                self.assertEqual(result.planning_ms, planning)
+                self.assertEqual(result.selected.time.setup_ms, setup)
+                self.assertEqual(result.selected.plan.stages[0].offsets, (0, 1, 2))
+
     def test_custom_layouts_replace_defaults(self):
         support = [[(0, 3), (3, 0)]]
         options = dict(profile=profile(), queries=4, memory_budget=10**8)

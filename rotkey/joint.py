@@ -14,6 +14,7 @@ from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 
 
 T = TypeVar("T")
+D = TypeVar("D")
 
 
 @dataclass(frozen=True)
@@ -21,8 +22,19 @@ class Stage:
     offsets: tuple[int, ...]
     steps: tuple[tuple[int, int, int], ...]
 
-    def rotations(self, value: T, rotate: Callable[[T, int], T]) -> Iterator[tuple[int, T]]:
-        """Yield each required left rotation once. Treat all ciphertexts as immutable."""
+    def rotations(
+        self, value: T, rotate: Callable[[T, int], T], *,
+        precompute: Callable[[T], D] | None = None,
+        fast_rotate: Callable[[T, int, D], T] | None = None,
+    ) -> Iterator[tuple[int, T]]:
+        """Yield each requested left rotation once. Treat inputs as immutable.
+
+        Supply both callbacks to share a decomposition among siblings.
+        Both rotation callbacks receive signed keys.
+        """
+        if (precompute is None) != (fast_rotate is None):
+            raise ValueError("provide both precompute and fast_rotate")
+        digits: dict[int, D] = {}
         wanted = set(self.offsets)
         uses = Counter(parent for _, parent, _ in self.steps)
         live = {0: value}
@@ -30,10 +42,16 @@ class Stage:
             yield 0, value
         del value
         for offset, parent, key in self.steps:
-            result = rotate(live[parent], key)
+            if precompute is not None and uses[parent] > 1 and parent not in digits:
+                digits[parent] = precompute(live[parent])
+            if fast_rotate is not None and parent in digits:
+                result = fast_rotate(live[parent], key, digits[parent])
+            else:
+                result = rotate(live[parent], key)
             uses[parent] -= 1
             if not uses[parent]:
                 del live[parent]
+                digits.pop(parent, None)
             if uses[offset]:
                 live[offset] = result
             if offset in wanted:
@@ -52,13 +70,20 @@ class JointPlan:
 
 
 def _layouts(slots, rows, cols):
+    if rows == 1 or cols == 1:
+        size = rows * cols
+        yield tuple(range(size))
+        stride = 2
+        while size > 1 and (size - 1) * stride < slots:
+            yield tuple(range(0, size * stride, stride))
+            stride *= 2
+        return
+
     for major, minor, transpose in ((rows, cols, False), (cols, rows, True)):
         stride = minor
         while (major - 1) * stride + minor <= slots:
             yield tuple(c * stride + r if transpose else r * stride + c
                         for r in range(rows) for c in range(cols))
-            if major == 1:
-                break
             stride = 1 << stride.bit_length()
 
 
@@ -213,15 +238,24 @@ def _shape(slots, shape):
     return rows, cols
 
 
-def _edges(size, stages):
+def _edges(size, stages, *, regular_cols=None):
+    vector = regular_cols == 1 or regular_cols == size
     edges = []
     for stage in stages:
         group = []
+        seen = set()
         for d, s in stage:
             if type(d) is not int or type(s) is not int:
                 raise TypeError("edge indices must be integers")
             if not (0 <= d < size and 0 <= s < size):
                 raise ValueError("edge index out of range")
+            if regular_cols is not None:
+                shift = s - d
+                if not vector:
+                    shift = shift, s // regular_cols - d // regular_cols
+                if shift in seen:
+                    continue
+                seen.add(shift)
             group.append((d, s))
         edges.append(group)
     if not edges or not all(edges):
@@ -229,16 +263,11 @@ def _edges(size, stages):
     return edges
 
 
-def _representative_edges_by_displacement(rows, cols, edges):
-    row = [i // cols for i in range(rows * cols)]
-    return [list({(s - d, row[s] - row[d]): (d, s) for d, s in stage}.values())
-            for stage in edges]
-
-
 def _checked_layouts(slots, rows, cols, layouts):
-    size = rows * cols
     if layouts is None:
-        layouts = _layouts(slots, rows, cols)
+        yield from _layouts(slots, rows, cols)
+        return
+    size = rows * cols
     seen = set()
     for candidate in layouts:
         layout = tuple(candidate)

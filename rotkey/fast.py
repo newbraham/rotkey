@@ -11,10 +11,7 @@ from math import gcd
 from rotkey._ckks import _estimate_for_keys
 from rotkey._objective import count_vector, rational
 from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
-from rotkey.joint import (
-    JointPlan, Stage, _checked_layouts, _edges, _representative_edges_by_displacement,
-    _shape, _signed,
-)
+from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _layouts, _shape, _signed
 
 
 _POPULAR_GENERATORS = 8
@@ -136,6 +133,15 @@ def optimize_fast(
     once, then rotations and masks per query for each stage, in order. Custom
     layouts replace the default compact and padded layouts.
     """
+    choices, effective, estimate = _prepare(
+        slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
+        ring_dimension, threads,
+    )
+    return _fast_plan(slots, choices(), effective, estimate, memory_budget)
+
+
+def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
+             ring_dimension, threads, *, replay=False):
     rows, cols = _shape(slots, shape)
     if type(memory_budget) is not int:
         raise TypeError("memory_budget must be an integer number of bytes")
@@ -146,11 +152,13 @@ def optimize_fast(
     if queries < 1:
         raise ValueError("queries must be positive")
 
-    edges = _edges(rows * cols, stages)
-    candidates = _checked_layouts(slots, rows, cols, layouts)
-    first = next(candidates, None)
-    if first is None:
-        raise ValueError("provide at least one layout")
+    edges = _edges(rows * cols, stages, regular_cols=cols if layouts is None else None)
+    if layouts is not None:
+        candidates = _checked_layouts(slots, rows, cols, layouts)
+        first = next(candidates, None)
+        if first is None:
+            raise ValueError("provide at least one layout")
+        layouts = chain((first,), candidates)
     size = 1 + 2 * len(edges)
     prices = (1,) * size if weights is None else tuple(map(rational, weights))
     if len(prices) != size or any(price <= 0 for price in prices):
@@ -165,30 +173,44 @@ def optimize_fast(
     if depth < 2 * len(edges) - 1:
         raise ValueError("depth must be at least twice the stage count minus one")
 
-    if layouts is None:
-        edges = _representative_edges_by_displacement(rows, cols, edges)
+    if replay and layouts is not None:
+        layouts = tuple(layouts)
 
+    def choices():
+        candidates = _layouts(slots, rows, cols) if layouts is None else layouts
+        for layout in candidates:
+            groups = tuple(tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
+                           for stage in edges)
+            yield layout, groups
+
+    return choices, effective, estimate
+
+
+def _capacity(targets, estimate, memory_budget):
+    capacity, upper = 0, len(targets) + 1
+    while upper - capacity > 1:
+        mid = (upper + capacity) // 2
+        if estimate(mid).rss_bytes <= memory_budget:
+            capacity = mid
+        else:
+            upper = mid
+    return capacity
+
+
+def _fast_plan(slots, choices, effective, estimate, memory_budget):
     def rank(width, calls, masks):
         counts = count_vector(width, calls, masks)
         return sum(w * n for w, n in zip(effective, counts)), counts
 
     best = best_rank = None
-    for layout in chain((first,), candidates):
-        groups = tuple(tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
-                       for stage in edges)
+    for layout, groups in choices:
         masks = tuple(map(len, groups))
         targets = set().union(*groups) - {0}
         minimum = tuple(len(g) - (0 in g) for g in groups)
         floor = rank(int(bool(targets)), minimum, masks)
         if sum(minimum) > MAX_STEPS or (best_rank is not None and floor >= best_rank):
             continue
-        capacity, upper = 0, len(targets) + 1
-        while upper - capacity > 1:
-            mid = (upper + capacity) // 2
-            if estimate(mid).rss_bytes <= memory_budget:
-                capacity = mid
-            else:
-                upper = mid
+        capacity = _capacity(targets, estimate, memory_budget)
         if targets and not capacity:
             raise InfeasibleError("no feasible rotation plan within the memory budget")
         for used, calls, trees in _candidates(

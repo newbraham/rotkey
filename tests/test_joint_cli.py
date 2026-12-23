@@ -16,6 +16,33 @@ class JointCommandTests(unittest.TestCase):
             text=True, capture_output=True,
         )
 
+    def test_hoisted_session_cost_and_prices(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "hoist.json"
+        proc = self.run_cli(example, "--hoisted", "--queries", "8", "--json",
+                            slots=16, budget="64MiB")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(len(data["plan"]["keys"]), 4)
+        self.assertEqual(data["queries"], 8)
+        self.assertEqual((data["setup"], data["query"], data["total"]), ("4", "17/2", "72"))
+        proc = self.run_cli(example, "--hoisted", "--hoist-prices", "4,1,1/4,3/4,1/4",
+                            slots=16, budget="64MiB")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Total (Q=1): 14", proc.stdout)
+        self.assertIn("Operations: 8", proc.stdout)
+
+    def test_hoisted_rejects_conflicting_options(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "hoist.json"
+        for args in [("--fast", "--hoisted"), ("--hoisted", "--profile", "x"),
+                     ("--hoist-prices", "1,1,1,1,1"), ("--hoisted", "--hoist-prices", "1"),
+                     ("--hoisted", "--hoist-prices", "1,1,0.25,3/4,1/4"),
+                     ("--hoisted", "--hoist-prices", "1,0,1,1,1"), ("--hoisted", "--queries", "0")]:
+            with self.subTest(args=args):
+                proc = self.run_cli(example, *args, slots=16)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("rotkey joint: error:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
     def test_fast_uses_joint_json_and_accepts_queries_without_a_profile(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
         proc = self.run_cli(example, "--fast", "--queries", "4", "--json")

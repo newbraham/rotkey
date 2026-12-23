@@ -1,4 +1,4 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cache
@@ -9,8 +9,8 @@ from rotkey import PlanningWork, optimize
 from rotkey._ckks import _estimate_for_keys
 from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 from rotkey.joint import (
-    JointPlan, Stage, _checked_layouts, _connect, _edges, _from_paths, _key_sets,
-    _long_chains, _representative_edges_by_displacement, _shape, _signed,
+    JointPlan, Stage, _checked_layouts, _connect, _edges, _from_paths,
+    _key_sets, _long_chains, _shape, _signed,
 )
 from rotkey.memory import MemoryEstimate, estimate_memory
 from rotkey.timing import (
@@ -117,18 +117,31 @@ def _candidates(slots, groups, compact, capacity, settings, work):
             yield "joint", tuple(trees)
 
 
-def _next_layout_floor(profile, edges, edge_count, queries):
-    counts = []
-    for stage in edges:
-        sources = {}
+def _cost_edges(size, stages, regular_cols, need_floor):
+    edge_count = 0
+    floors = [] if need_floor else None
+
+    def counted(stage):
+        nonlocal edge_count
+        sources = defaultdict(set)
         identity = False
         for dest, source in stage:
-            if dest == source:
-                identity = True
-            else:
-                sources.setdefault(dest, set()).add(source)
-        rotations = max(map(len, sources.values()), default=0)
-        counts.append((rotations, rotations + identity))
+            yield dest, source
+            edge_count += 1
+            if floors is not None:
+                if dest == source:
+                    identity = True
+                else:
+                    sources[dest].add(source)
+        if floors is not None:
+            rotations = max(map(len, sources.values()), default=0)
+            floors.append((rotations, rotations + identity))
+
+    edges = _edges(size, map(counted, stages), regular_cols=regular_cols)
+    return edges, edge_count, floors
+
+
+def _next_layout_floor(profile, counts, edge_count, queries):
     keys = int(any(rotations for rotations, _ in counts))
     setup, query = _execution_costs(profile, edge_count, keys, counts)
     rates = (profile.search or profile).joint
@@ -188,7 +201,10 @@ def optimize_cost(
             f"effective threads ({estimate(0).threads}) do not match profile threads "
             f"({profile.threads}); check OMP_THREAD_LIMIT"
         )
-    edges = _edges(rows * cols, stages)
+    edges, edge_count, floors = _cost_edges(
+        rows * cols, stages, regular_cols=cols if layouts is None else None,
+        need_floor=layouts is None and slots > 8 and max_candidates is None,
+    )
     if len(edges) != len(profile.stages):
         raise ValueError("profile must match the plan's stage count")
     if profile.depth < 2 * len(edges) - 1:
@@ -197,12 +213,9 @@ def optimize_cost(
     first_layout = next(layout_candidates, None)
     if first_layout is None:
         raise ValueError("provide at least one layout")
-    edge_count = sum(map(len, edges))
     floor = None
-    if layouts is None and slots > 8 and max_candidates is None:
-        floor = _next_layout_floor(profile, edges, edge_count, queries)
-    if layouts is None and max_candidates != 1:
-        edges = _representative_edges_by_displacement(rows, cols, edges)
+    if floors is not None:
+        floor = _next_layout_floor(profile, floors, edge_count, queries)
 
     frontier = {}
     work = PlanningWork()

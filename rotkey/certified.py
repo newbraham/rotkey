@@ -9,7 +9,7 @@ from math import comb, gcd, inf
 from typing import Literal
 
 from rotkey._ckks import _estimate_for_keys
-from rotkey._objective import count_vector, rational
+from rotkey._objective import count_vector, rational, stability_threshold
 from rotkey._search import InfeasibleError
 from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape, _signed
 
@@ -258,10 +258,7 @@ def certify(
     for counts in ordered:
         if counts == selected:
             continue
-        difference = tuple(w * (b - a) for w, a, b in zip(effective, selected, counts))
-        gain = sum(delta for delta in difference if delta > 0)
-        loss = -sum(delta for delta in difference if delta < 0)
-        rival_radius_squared = gain / loss
+        rival_radius_squared = stability_threshold(effective, selected, counts)
         if rival_radius_squared < radius_squared:
             radius_squared = rival_radius_squared
             rival = frontier[counts]
