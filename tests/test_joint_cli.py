@@ -35,6 +35,7 @@ class JointCommandTests(unittest.TestCase):
         example = Path(__file__).resolve().parents[1] / "examples" / "hoist.json"
         for args in [("--fast", "--hoisted"), ("--hoisted", "--profile", "x"),
                      ("--hoist-prices", "1,1,1,1,1"), ("--hoisted", "--hoist-prices", "1"),
+                     ("--hoisted", "--hoist-prices", "1,1,0.25,3/4,1/4"),
                      ("--hoisted", "--hoist-prices", "1,0,1,1,1"), ("--hoisted", "--queries", "0")]:
             with self.subTest(args=args):
                 proc = self.run_cli(example, *args, slots=16)

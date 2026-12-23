@@ -177,7 +177,7 @@ def _hoisted_plan(args, shape, stages, layouts):
     )
     if args.json:
         print(json.dumps(dict(plan=asdict(choice.plan), queries=queries, setup=str(choice.setup),
-                              query=str(choice.query), total=str(choice.total))))
+                              query=str(choice.query), total=str(choice.total)), allow_nan=False))
         return
     print(f"Rotation keys: {choice.setup} units")
     print(f"Per query: {choice.query} units")

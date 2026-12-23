@@ -59,7 +59,7 @@ class HoistTests(unittest.TestCase):
 
     def test_sparse_stages_share_keys_and_pay_for_actual_callbacks(self):
         offsets = [0, 1, 2, 3, 9, 10, 11]
-        prices = HoistPrices(0.1, 3, Fraction(1, 3), 0.2, 2)
+        prices = HoistPrices(Fraction(1, 10), 3, Fraction(1, 3), Fraction(1, 5), 2)
         limit = budget(3, depth=3)
         result = optimize_hoisted(
             32, (1, 32), (iter([(0, x) for x in offsets]) for _ in range(2)),
@@ -134,8 +134,11 @@ class HoistTests(unittest.TestCase):
 
     def test_invalid_prices(self):
         for name in ("key", "rotation", "precompute", "hoisted", "mask"):
-            for value in (0, -1, float("nan"), float("inf"), False, "1"):
-                with self.subTest(name=name, value=value), self.assertRaises((ValueError, TypeError)):
+            for value in (0.25, 1.0, float("nan"), float("inf"), False, "1"):
+                with self.subTest(name=name, value=value), self.assertRaises(TypeError):
+                    HoistPrices(**{name: value})
+            for value in (0, -1, Fraction(-1, 4)):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     HoistPrices(**{name: value})
 
     @unittest.skipUnless(os.environ.get("ROTKEY_TEST_OPENFHE") == "1", "OpenFHE is opt-in")

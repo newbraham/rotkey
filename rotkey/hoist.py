@@ -2,8 +2,8 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, fields
 from fractions import Fraction
-from math import isfinite
 
+from rotkey._objective import rational
 from rotkey._search import MAX_STEPS
 from rotkey.fast import _capacity, _direct, _fast_plan, _prepare
 from rotkey.joint import JointPlan, Stage, _connect, _signed
@@ -16,20 +16,17 @@ _MAX_RECONNECT_TARGETS = 128
 class HoistPrices:
     """Relative prices. A branch always pays one precompute and one hoisted fee per child."""
 
-    key: int | float | Fraction = 1
-    rotation: int | float | Fraction = 1
-    precompute: int | float | Fraction = 0.25
-    hoisted: int | float | Fraction = 0.75
-    mask: int | float | Fraction = 0.25
+    key: int | Fraction = 1
+    rotation: int | Fraction = 1
+    precompute: int | Fraction = Fraction(1, 4)
+    hoisted: int | Fraction = Fraction(3, 4)
+    mask: int | Fraction = Fraction(1, 4)
 
     def __post_init__(self):
         for field in fields(self):
-            value = getattr(self, field.name)
-            if isinstance(value, bool) or not isinstance(value, (int, float, Fraction)):
-                raise TypeError(f"{field.name} must be an integer, float or fraction")
-            if value <= 0 or (isinstance(value, float) and not isfinite(value)):
-                raise ValueError(f"{field.name} must be finite and positive")
-            price = Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+            price = rational(getattr(self, field.name))
+            if price <= 0:
+                raise ValueError(f"{field.name} must be positive")
             object.__setattr__(self, field.name, price)
 
 

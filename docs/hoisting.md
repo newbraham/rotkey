@@ -66,8 +66,10 @@ rotations throughout and changes the execution cost.
 
 ## Prices and limits
 
-Set relative prices in Python with `HoistPrices` or pass five positive
-integers or fractions in order with `--hoist-prices 1,1,1/4,3/4,1/4`.
+Set each price to a positive integer or fraction. In Python, use
+`HoistPrices(precompute=Fraction(1, 4))` with `Fraction` from `fractions`.
+The CLI accepts five prices in order with `--hoist-prices 1,1,1/4,3/4,1/4`.
+Both interfaces reject decimal inputs such as `0.25`.
 
 | Price | Default | Charged for |
 | --- | ---: | --- |
