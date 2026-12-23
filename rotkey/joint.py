@@ -14,6 +14,7 @@ from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 
 
 T = TypeVar("T")
+D = TypeVar("D")
 
 
 @dataclass(frozen=True)
@@ -21,8 +22,19 @@ class Stage:
     offsets: tuple[int, ...]
     steps: tuple[tuple[int, int, int], ...]
 
-    def rotations(self, value: T, rotate: Callable[[T, int], T]) -> Iterator[tuple[int, T]]:
-        """Yield each required left rotation once. Treat all ciphertexts as immutable."""
+    def rotations(
+        self, value: T, rotate: Callable[[T, int], T], *,
+        precompute: Callable[[T], D] | None = None,
+        fast_rotate: Callable[[T, int, D], T] | None = None,
+    ) -> Iterator[tuple[int, T]]:
+        """Yield each requested left rotation once. Treat inputs as immutable.
+
+        Supply both callbacks to share a decomposition among siblings.
+        Both rotation callbacks receive signed keys.
+        """
+        if (precompute is None) != (fast_rotate is None):
+            raise ValueError("provide both precompute and fast_rotate")
+        digits: dict[int, D] = {}
         wanted = set(self.offsets)
         uses = Counter(parent for _, parent, _ in self.steps)
         live = {0: value}
@@ -30,10 +42,16 @@ class Stage:
             yield 0, value
         del value
         for offset, parent, key in self.steps:
-            result = rotate(live[parent], key)
+            if precompute is not None and uses[parent] > 1 and parent not in digits:
+                digits[parent] = precompute(live[parent])
+            if fast_rotate is not None and parent in digits:
+                result = fast_rotate(live[parent], key, digits[parent])
+            else:
+                result = rotate(live[parent], key)
             uses[parent] -= 1
             if not uses[parent]:
                 del live[parent]
+                digits.pop(parent, None)
             if uses[offset]:
                 live[offset] = result
             if offset in wanted:

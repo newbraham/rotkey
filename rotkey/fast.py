@@ -186,6 +186,17 @@ def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, dep
     return choices(), effective, estimate
 
 
+def _capacity(targets, estimate, memory_budget):
+    capacity, upper = 0, len(targets) + 1
+    while upper - capacity > 1:
+        mid = (upper + capacity) // 2
+        if estimate(mid).rss_bytes <= memory_budget:
+            capacity = mid
+        else:
+            upper = mid
+    return capacity
+
+
 def _fast_plan(slots, choices, effective, estimate, memory_budget):
     def rank(width, calls, masks):
         counts = count_vector(width, calls, masks)
@@ -199,13 +210,7 @@ def _fast_plan(slots, choices, effective, estimate, memory_budget):
         floor = rank(int(bool(targets)), minimum, masks)
         if sum(minimum) > MAX_STEPS or (best_rank is not None and floor >= best_rank):
             continue
-        capacity, upper = 0, len(targets) + 1
-        while upper - capacity > 1:
-            mid = (upper + capacity) // 2
-            if estimate(mid).rss_bytes <= memory_budget:
-                capacity = mid
-            else:
-                upper = mid
+        capacity = _capacity(targets, estimate, memory_budget)
         if targets and not capacity:
             raise InfeasibleError("no feasible rotation plan within the memory budget")
         for used, calls, trees in _candidates(

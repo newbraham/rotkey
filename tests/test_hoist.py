@@ -1,0 +1,171 @@
+import os
+import unittest
+from fractions import Fraction
+from itertools import groupby
+
+from rotkey import InfeasibleError, StepLimitError, estimate_ckks, plan
+from rotkey.hoist import HoistPrices, optimize_hoisted
+from rotkey.joint import Stage
+from rotkey.memory import estimate_memory
+
+
+def budget(count, depth=2):
+    return estimate_ckks(plan(32, range(1, count + 1)), depth=depth, threads=1).rss_bytes
+
+
+class HoistTests(unittest.TestCase):
+    def execute(self, stage):
+        ordinary, decomposed, fast = [], [], []
+        tokens = {}
+
+        def rotate(parent, key):
+            ordinary.append(key)
+            return (parent + key) % 32
+
+        def precompute(parent):
+            decomposed.append(parent)
+            tokens[parent] = object()
+            return tokens[parent]
+
+        def fast_rotate(parent, key, digits):
+            self.assertIs(digits, tokens[parent])
+            fast.append(key)
+            return (parent + key) % 32
+
+        outputs = list(stage.rotations(0, rotate, precompute=precompute, fast_rotate=fast_rotate))
+        self.assertCountEqual(outputs, [(x, x) for x in stage.offsets])
+        return ordinary, decomposed, fast
+
+    def test_interleaved_siblings_share_only_their_own_parent(self):
+        stage = Stage((0, 1, 2, 30, 31), (
+            (31, 0, -1), (30, 31, -1), (1, 0, 1), (3, 31, 4), (2, 3, -1),
+        ))
+        ordinary, decomposed, fast = self.execute(stage)
+        self.assertEqual(ordinary, [-1])
+        self.assertCountEqual(decomposed, [0, 31])
+        self.assertCountEqual(fast, [-1, -1, 1, 4])
+
+    def test_queries_pay_for_intermediate_and_direct_keys(self):
+        edges = [(0, x) for x in range(1, 9)]
+        for queries, width, query in [(1, 1, 10), (8, 4, 8.5), (100, 8, 8.25)]:
+            with self.subTest(queries=queries):
+                result = optimize_hoisted(32, (1, 32), [edges], layouts=[range(32)],
+                                          memory_budget=budget(8), threads=1, queries=queries)
+                self.assertEqual(len(result.plan.keys), width)
+                self.assertEqual(result.setup, width)
+                self.assertEqual(result.query, query)
+                self.assertEqual(result.total, width + queries * query)
+                self.execute(result.plan.stages[0])
+
+    def test_sparse_stages_share_keys_and_pay_for_actual_callbacks(self):
+        offsets = [0, 1, 2, 3, 9, 10, 11]
+        prices = HoistPrices(0.1, 3, Fraction(1, 3), 0.2, 2)
+        limit = budget(3, depth=3)
+        result = optimize_hoisted(
+            32, (1, 32), (iter([(0, x) for x in offsets]) for _ in range(2)),
+            layouts=iter([iter(range(32))]), memory_budget=limit, threads=1,
+            depth=3, prices=prices, queries=50,
+        )
+        self.assertLessEqual(result.plan.estimate.rss_bytes, limit)
+        self.assertEqual(len(estimate_memory(result.plan).stages), 2)
+        charged = 0
+        keys = set()
+        for stage in result.plan.stages:
+            self.assertEqual(stage.offsets, tuple(offsets))
+            ordinary, decomposed, fast = self.execute(stage)
+            self.assertTrue(any(decomposed))
+            keys.update(ordinary + fast)
+            charged += (3 * len(ordinary) + Fraction(len(decomposed), 3)
+                        + Fraction(len(fast), 5) + 2 * len(offsets))
+        self.assertEqual(result.plan.keys, tuple(sorted(keys)))
+        self.assertEqual(result.setup, Fraction(len(keys), 10))
+        self.assertEqual(result.query, charged)
+        self.assertEqual(result.total, result.setup + 50 * charged)
+
+    def test_expensive_decomposition_favors_a_chain(self):
+        result = optimize_hoisted(
+            32, (1, 32), [[(0, 1), (0, 31)]], memory_budget=budget(2), threads=1,
+            layouts=[range(32)], prices=HoistPrices(rotation=2, precompute=10, hoisted=5),
+        )
+        ordinary, decomposed, fast = self.execute(result.plan.stages[0])
+        self.assertEqual((len(ordinary), decomposed, fast), (2, [], []))
+        self.assertEqual(result.query, Fraction(9, 2))
+
+    def test_zero_rotations_and_tight_budget(self):
+        identity = optimize_hoisted(32, (1, 2), [[(1, 1)]], memory_budget=0)
+        self.assertEqual((identity.setup, identity.query), (0, Fraction(1, 4)))
+        self.assertEqual(self.execute(identity.plan.stages[0]), ([], [], []))
+        with self.assertRaises(InfeasibleError):
+            optimize_hoisted(32, (1, 2), [[(0, 1)]], memory_budget=budget(1) - 1, threads=1)
+
+    def test_step_limit_before_long_walk(self):
+        n = 1 << 26
+        cap = estimate_ckks(plan(n, [1]), ring_dimension=2 * n, threads=1)
+        with self.assertRaises(StepLimitError):
+            optimize_hoisted(n, (1, 3), [[(0, 1), (0, 2)]], layouts=[(0, 1, n // 2)],
+                              ring_dimension=2 * n, threads=1, memory_budget=cap.rss_bytes)
+
+    def test_sparse_three_key_budget_shares_a_decomposition(self):
+        targets = (2, 6, 7, 11, 14)
+        result = optimize_hoisted(
+            32, (1, 32), [[(0, i) for i in targets]], layouts=[range(32)],
+            memory_budget=budget(3), threads=1, queries=100,
+        )
+        self.assertLessEqual(result.query, Fraction(27, 4))
+        self.assertLessEqual(result.plan.estimate.rss_bytes, budget(3))
+        ordinary, shared, fast = self.execute(result.plan.stages[0])
+        self.assertTrue(shared)
+        self.assertEqual(len(ordinary) + len(fast), result.plan.operations)
+
+    def test_each_stage_is_consumed_before_advancing_the_iterator(self):
+        edges = [(0, 1), (0, 2), (1, 3), (1, 4)]
+        stages = (group for _, group in groupby(edges, key=lambda edge: edge[0]))
+        result = optimize_hoisted(
+            32, (1, 5), stages, layouts=[range(5)], depth=3,
+            memory_budget=budget(3, depth=3), threads=1,
+        )
+        self.assertEqual([s.offsets for s in result.plan.stages], [(1, 2), (2, 3)])
+
+    def test_incomplete_callbacks(self):
+        stage = Stage((0,), ())
+        for kwargs in (dict(precompute=id), dict(fast_rotate=pow)):
+            with self.assertRaises(ValueError):
+                list(stage.rotations(1, pow, **kwargs))
+
+    def test_invalid_prices(self):
+        for name in ("key", "rotation", "precompute", "hoisted", "mask"):
+            for value in (0, -1, float("nan"), float("inf"), False, "1"):
+                with self.subTest(name=name, value=value), self.assertRaises((ValueError, TypeError)):
+                    HoistPrices(**{name: value})
+
+    @unittest.skipUnless(os.environ.get("ROTKEY_TEST_OPENFHE") == "1", "OpenFHE is opt-in")
+    def test_negative_shared_rotations_in_a_partially_filled_ring(self):
+        import openfhe as fhe
+
+        params = fhe.CCParamsCKKSRNS()
+        params.SetBatchSize(32)
+        params.SetMultiplicativeDepth(2)
+        params.SetScalingModSize(50)
+        cc = fhe.GenCryptoContext(params)
+        for feature in (fhe.PKE, fhe.KEYSWITCH, fhe.LEVELEDSHE):
+            cc.Enable(feature)
+        pair = cc.KeyGen()
+        cc.EvalRotateKeyGen(pair.secretKey, [-1, -2])
+        values = [float(i) for i in range(32)]
+        ct = cc.Encrypt(pair.publicKey, cc.MakeCKKSPackedPlaintext(values))
+        stage = Stage((30, 31, 28, 29), (
+            (31, 0, -1), (30, 0, -2), (29, 30, -1), (28, 30, -2),
+        ))
+
+        def fast_rotate(parent, key, digits):
+            return cc.EvalFastRotation(parent, key % (cc.GetRingDimension() // 2),
+                                       cc.GetCyclotomicOrder(), digits)
+
+        outputs = stage.rotations(ct, cc.EvalRotate, precompute=cc.EvalFastRotationPrecompute,
+                                  fast_rotate=fast_rotate)
+        for offset, result in outputs:
+            plain = cc.Decrypt(pair.secretKey, result)
+            plain.SetLength(32)
+            expected = values[offset:] + values[:offset]
+            for got, want in zip(plain.GetRealPackedValue(), expected, strict=True):
+                self.assertAlmostEqual(got, want, delta=1e-5)
