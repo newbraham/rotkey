@@ -114,6 +114,11 @@ rotkey joint --fast --slots 8 --threads 1 --memory-budget 8MiB \
   --queries 4 --workload examples/joint.json --json
 ```
 
+Use [`rotkey joint --hoisted`](docs/hoisting.md) if your backend can share
+a decomposition across rotations of one ciphertext. Set `--queries` to
+the number of batches that reuse the keys. The planner compares chains,
+branching trees and direct rotations in relative cost units.
+
 With a [timing profile](docs/timing.md), rotkey can choose a plan for the
 number of queries that share one setup. It charges for planning, generating
 keys, preparing masks and running the queries.

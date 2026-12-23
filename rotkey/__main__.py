@@ -166,6 +166,25 @@ def _cost_plan(args, shape, stages, layouts):
     _print_joint(selected.plan)
 
 
+def _hoisted_plan(args, shape, stages, layouts):
+    from rotkey.hoist import HoistPrices, optimize_hoisted
+
+    queries = 1 if args.queries is None else args.queries
+    prices = HoistPrices() if args.hoist_prices is None else HoistPrices(*args.hoist_prices)
+    choice = optimize_hoisted(
+        args.slots, shape, stages, layouts=layouts, memory_budget=args.memory_budget,
+        queries=queries, prices=prices, **_settings(args),
+    )
+    if args.json:
+        print(json.dumps(dict(plan=asdict(choice.plan), queries=queries, setup=str(choice.setup),
+                              query=str(choice.query), total=str(choice.total))))
+        return
+    print(f"Rotation keys: {choice.setup} units")
+    print(f"Per query: {choice.query} units")
+    print(f"Total (Q={queries}): {choice.total} units")
+    _print_joint(choice.plan)
+
+
 def _joint(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
         prog="rotkey joint",
@@ -176,21 +195,30 @@ def _joint(argv: list[str]) -> None:
     parser.add_argument(
         "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
     )
-    parser.add_argument("--fast", action="store_true", help="use a count-based heuristic without a profile")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fast", action="store_true", help="use a count-based heuristic without a profile")
+    mode.add_argument("--hoisted", action="store_true", help="price shared rotation decompositions")
+    parser.add_argument("--hoist-prices", type=_weights, metavar="K,R,P,H,M",
+                        help="key, rotation, precompute, hoisted rotation and mask prices")
     parser.add_argument("--profile", type=Path, help="timing profile JSON for cost-based planning")
     parser.add_argument("--queries", type=int, help="positive number of queries sharing one setup")
     parser.add_argument("--intermediate-budget", type=_budget, help="peak ciphertext coefficient bytes")
     parser.add_argument("--max-candidates", type=int, help="stop after this many candidate plans")
     args = parser.parse_args(argv)
     cost = any(x is not None for x in (args.profile, args.intermediate_budget, args.max_candidates))
-    if args.fast:
+    if args.hoist_prices is not None and (not args.hoisted or len(args.hoist_prices) != 5):
+        parser.error("--hoist-prices requires --hoisted and five prices")
+    if args.fast or args.hoisted:
         if cost:
-            parser.error("--fast cannot be combined with --profile, --intermediate-budget or --max-candidates")
+            parser.error("profile options cannot be combined with --fast or --hoisted")
     elif cost or args.queries is not None:
         if args.profile is None or args.queries is None:
             parser.error("cost-based planning requires both --profile and --queries")
     try:
         shape, stages, layouts = _load_joint_workload(args.workload)
+        if args.hoisted:
+            _hoisted_plan(args, shape, stages, layouts)
+            return
         if cost:
             _cost_plan(args, shape, stages, layouts)
             return
