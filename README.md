@@ -341,8 +341,11 @@ run `ROTKEY_TEST_OPENFHE=1 OMP_NUM_THREADS=1 python -m unittest discover -v`.
 ### Fuzzing
 
 The optional Atheris tests check rotation paths, memory budgets, shared
-rotations on plaintext vectors, and CLI input validation. Run them in a
-CPython 3.14 virtual environment on Linux x86-64 from the repository root.
+rotations on plaintext vectors, exact certification and stability bounds,
+cost/memory/timing models, differential cross-validation against the
+certified Pareto frontier, and CLI input validation across subcommands.
+Run them in a CPython 3.14 virtual environment on Linux x86-64 from the
+repository root.
 
 ```sh
 python -m pip install --require-hashes --only-binary=:all: -r requirements-fuzz.txt
