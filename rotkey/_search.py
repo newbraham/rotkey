@@ -14,7 +14,7 @@ class InfeasibleError(ValueError):
     """No plan satisfies the supplied budgets or planning limits."""
 
 
-class StepLimitError(ValueError):
+class StepLimitError(InfeasibleError):
     """The decomposed plan exceeds the explicit step limit."""
 
 

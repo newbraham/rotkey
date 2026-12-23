@@ -17,7 +17,7 @@ from rotkey._ckks import (
     estimate_ckks,
 )
 from rotkey import _search
-from rotkey._search import InfeasibleError
+from rotkey._search import InfeasibleError, StepLimitError
 from rotkey._work import PlanningWork
 
 

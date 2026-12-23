@@ -9,6 +9,7 @@ from math import comb, gcd, inf
 from typing import Literal
 
 from rotkey._ckks import _estimate_for_keys
+from rotkey._objective import count_vector, rational
 from rotkey._search import InfeasibleError
 from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape, _signed
 
@@ -42,16 +43,10 @@ class Certificate:
 
     def stable(self, factor: int | Fraction) -> bool:
         """Check every independent weight multiplier in [1/factor, factor], including ties."""
-        factor = _rational(factor)
+        factor = rational(factor)
         if factor < 1:
             raise ValueError("factor must be at least 1")
         return factor * factor <= self.radius_squared
-
-
-def _rational(value: int | Fraction) -> Fraction:
-    if isinstance(value, bool) or not isinstance(value, (int, Fraction)):
-        raise TypeError("weights and factors must be integers or fractions")
-    return Fraction(value)
 
 
 def _suffix_height(slots: int, targets: set[int], keys: tuple[int, ...]) -> int:
@@ -144,10 +139,6 @@ def _minimum_stage(
     raise AssertionError("reachable targets have no rotation tree")
 
 
-def _counts(width: int, rotations: Iterable[int], masks: Iterable[int]) -> tuple[int, ...]:
-    return (width, *(count for stage in zip(rotations, masks) for count in stage))
-
-
 def _dominates(left: tuple[int, ...], right: tuple[int, ...]) -> bool:
     return all(a <= b for a, b in zip(left, right))
 
@@ -196,7 +187,7 @@ def certify(
         raise ValueError("provide at least one layout")
 
     dimensions = 1 + 2 * len(edges)
-    center = (Fraction(1),) * dimensions if weights is None else tuple(map(_rational, weights))
+    center = (Fraction(1),) * dimensions if weights is None else tuple(map(rational, weights))
     if len(center) != dimensions or any(weight <= 0 for weight in center):
         raise ValueError(f"provide {dimensions} positive weights")
     effective = (center[0], *(weight * queries for weight in center[1:]))
@@ -223,7 +214,7 @@ def certify(
         for width in widths:
             if width > len(targets):
                 break
-            base = _counts(width, minimum, masks)
+            base = count_vector(width, minimum, masks)
             if any(_dominates(counts, base) for counts in frontier):
                 base_pruned += comb(slots - 1, width)
                 continue
@@ -233,7 +224,7 @@ def certify(
                     infeasible += 1
                     continue
                 floors = tuple(map(int, bounds))
-                lower_counts = _counts(width, floors, masks)
+                lower_counts = count_vector(width, floors, masks)
                 if any(_dominates(counts, lower_counts) for counts in frontier):
                     strengthened_pruned += 1
                     continue
@@ -245,7 +236,7 @@ def certify(
                 if len(used) < width:
                     continue
                 rotations = tuple(len(stage.steps) for stage in trees)
-                counts = _counts(width, rotations, masks)
+                counts = count_vector(width, rotations, masks)
                 if any(_dominates(old, counts) for old in frontier):
                     continue
                 for old in tuple(frontier):
