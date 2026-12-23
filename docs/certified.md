@@ -27,6 +27,22 @@ unit on keys saves four across the two queries. Doubling the price per
 key and halving the price per rotation makes the two plans tie. Use
 `answer.selected` like any other [joint plan](optimization.md#shared-rotations-and-masks).
 
+The CLI accepts the same JSON workload format as `rotkey joint`, plus
+optional `--queries`, `--weights` (comma-separated integers or fractions),
+and `--bound` (`path` or `combined`):
+
+```sh
+rotkey certify --slots 8 --threads 1 --memory-budget 48MiB \
+  --workload examples/cost.json --queries 4 --weights 3,1,1 --json
+```
+
+With `--json`, exact rational values (`weights` and `radius_squared`) are
+emitted as strings so `Fraction(...)` recovers them without rounding. A
+universal certificate sets `universal` to `true` and both `rival` and
+`radius_squared` to `null`. The command exits with status `0` on success,
+`1` when no plan fits the memory budget (`InfeasibleError`), and `2` on
+invalid options or workloads.
+
 ## The decision
 
 A vector lists the key count once, then the rotation and mask counts for

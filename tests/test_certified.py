@@ -2,7 +2,7 @@ import math
 import unittest
 from fractions import Fraction
 
-from rotkey import estimate_ckks, plan
+from rotkey import InfeasibleError, estimate_ckks, plan
 from rotkey.certified import _rotation_bound, certify
 from rotkey.memory import estimate_memory
 
@@ -126,9 +126,10 @@ class CertifiedTests(unittest.TestCase):
         for layouts in ([], iter(())):
             with self.subTest(layouts=layouts), self.assertRaisesRegex(
                 ValueError, "^provide at least one layout$"
-            ):
+            ) as caught:
                 certify(8, (1, 8), stages, layouts=layouts, memory_budget=budget(1), threads=1)
-        with self.assertRaisesRegex(ValueError, "^no feasible rotation plan within the memory budget$"):
+            self.assertNotIsInstance(caught.exception, InfeasibleError)
+        with self.assertRaisesRegex(InfeasibleError, "^no feasible rotation plan within the memory budget$"):
             certify(8, (1, 8), stages, layouts=iter([range(8)]),
                     memory_budget=budget(1) - 1, threads=1)
 
