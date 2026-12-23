@@ -4,60 +4,16 @@ from collections import Counter
 from fractions import Fraction
 from itertools import combinations
 from random import Random
-from types import SimpleNamespace
 
-from examples.measure_queries import evaluate
 from rotkey import PlanningWork, estimate_ckks, optimize, plan
 from rotkey.certified import certify
 from rotkey.cost import optimize_cost
 from rotkey.joint import optimize_joint
-from rotkey.memory import estimate_memory
 from rotkey.timing import PlanningTiming, StageTiming, TimeEstimate, TimeProfile, estimate_time
-from tests.test_memory import Trace
-
-
-def budget(slots, keys, *, depth=2):
-    return estimate_ckks(plan(slots, range(keys + 1)), depth=depth, threads=1).rss_bytes
-
-
-def counts(joint):
-    return (
-        len(joint.keys),
-        *(value for stage in joint.stages for value in (len(stage.steps), len(stage.offsets))),
-    )
-
-
-def dominates(left, right):
-    return all(a <= b for a, b in zip(left, right, strict=True))
+from tests._helpers import budget, counts_vector, dominates, verify_memory_matches_trace
 
 
 class CrossValidationTests(unittest.TestCase):
-    def assert_memory_matches_evaluate_trace(self, selected):
-        trace = Trace()
-        pair = SimpleNamespace(publicKey=None, secretKey=None)
-        tables = [dict.fromkeys(stage.offsets) for stage in selected.stages]
-        evaluate(trace, pair, selected.stages, tables, SimpleNamespace(tolist=list))
-        self.assertFalse(trace.live)
-
-        usage = estimate_memory(selected)
-        ring = selected.estimate.ring_dimension
-        depth = selected.estimate.depth
-
-        def size(level_counts):
-            limbs = sum((depth + 2 - level) * n for level, n in level_counts.items())
-            return 16 * ring * limbs
-
-        for stage, calls in zip(usage.stages, trace.stages, strict=True):
-            peak = max(calls, key=size)
-            self.assertEqual(stage.peak_bytes, size(peak))
-            self.assertEqual(stage.peak_live, max(c.total() for c in calls))
-            self.assertEqual(stage.peak_by_level, tuple(sorted(peak.items())))
-        all_calls = [call for calls in trace.stages for call in calls]
-        self.assertEqual(usage.peak_bytes, max(map(size, all_calls)))
-        self.assertEqual(usage.peak_live, max(c.total() for c in all_calls))
-        self.assertEqual(usage.peak_by_level, tuple(sorted(max(all_calls, key=size).items())))
-        return usage
-
     def test_optimize_never_worse_than_feasible_fixed_radices_and_respects_lower_bound(self):
         rng = Random(2026)
         for slots in (8, 16, 32, 64):
@@ -155,12 +111,13 @@ class CrossValidationTests(unittest.TestCase):
                 self.assertEqual(other.radius_squared, path_cert.radius_squared)
                 self.assertGreaterEqual(other.stats.strengthened_pruned, path_cert.stats.strengthened_pruned)
 
-            cert_vectors = [counts(w) for w in path_cert.frontier]
+            cert_vectors = [counts_vector(w) for w in path_cert.frontier]
             joint = optimize_joint(
                 slots, (rows, cols), stages, memory_budget=limit,
                 layouts=fixed_layout, depth=depth, threads=1,
             )
-            self.assertTrue(any(dominates(cv, counts(joint)) for cv in cert_vectors))
+            joint_vec = counts_vector(joint)
+            self.assertTrue(any(dominates(cv, joint_vec) for cv in cert_vectors))
 
             ring = joint.estimate.ring_dimension
             base = PlanningTiming(1, 0, 0, 0)
@@ -173,8 +130,9 @@ class CrossValidationTests(unittest.TestCase):
                 memory_budget=limit, layouts=fixed_layout,
             )
             for choice in cost_res.frontier:
-                self.assertTrue(any(dominates(cv, counts(choice.plan)) for cv in cert_vectors))
-                usage = self.assert_memory_matches_evaluate_trace(choice.plan)
+                choice_vec = counts_vector(choice.plan)
+                self.assertTrue(any(dominates(cv, choice_vec) for cv in cert_vectors))
+                usage = verify_memory_matches_trace(choice.plan)
                 self.assertEqual(choice.memory, usage)
 
     def test_certified_stability_box_matches_adversarial_corner_prices(self):
@@ -201,7 +159,7 @@ class CrossValidationTests(unittest.TestCase):
             self.assertFalse(cert.stable(outside))
 
             effective = (weights[0], weights[1] * queries, weights[2] * queries)
-            sel_vec, riv_vec = counts(cert.selected), counts(cert.rival)
+            sel_vec, riv_vec = counts_vector(cert.selected), counts_vector(cert.rival)
             inside_gap = sum(
                 (w / inside if b > a else w * inside) * (b - a)
                 for w, a, b in zip(effective, sel_vec, riv_vec, strict=True)
