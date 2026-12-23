@@ -4,7 +4,7 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import combinations
+from itertools import chain, combinations
 from math import comb, gcd, inf
 from typing import Literal
 
@@ -162,6 +162,11 @@ def certify(
         raise ValueError("queries must be positive")
 
     edges = _edges(rows * cols, stages)
+    candidates = _checked_layouts(slots, rows, cols, layouts)
+    first_layout = next(candidates, None)
+    if first_layout is None:
+        raise ValueError("provide at least one layout")
+
     dimensions = 1 + 2 * len(edges)
     center = (Fraction(1),) * dimensions if weights is None else tuple(map(_rational, weights))
     if len(center) != dimensions or any(weight <= 0 for weight in center):
@@ -178,11 +183,10 @@ def certify(
     widths = [width for width, estimate in enumerate(estimates)
               if estimate.rss_bytes <= memory_budget]
     generators = tuple(sorted(_signed(offset, slots) for offset in range(1, slots)))
-    candidates = _checked_layouts(slots, rows, cols, layouts)
 
     frontier: dict[tuple[int, ...], JointPlan] = {}
     base_pruned = strengthened_pruned = infeasible = solved = 0
-    for layout in candidates:
+    for layout in chain((first_layout,), candidates):
         groups = tuple(tuple(sorted({(layout[src] - layout[dst]) % slots for dst, src in stage}))
                        for stage in edges)
         masks = tuple(map(len, groups))
@@ -192,10 +196,10 @@ def certify(
             if width > len(targets):
                 break
             base = _counts(width, minimum, masks)
+            if any(_dominates(counts, base) for counts in frontier):
+                base_pruned += comb(slots - 1, width)
+                continue
             for i, keys in enumerate(combinations(generators, width)):
-                if any(_dominates(counts, base) for counts in frontier):
-                    base_pruned += comb(slots - 1, width) - i
-                    break
                 bounds = tuple(_rotation_bound(slots, group, keys, bound=bound) for group in groups)
                 if inf in bounds:
                     infeasible += 1
@@ -221,6 +225,9 @@ def certify(
                         del frontier[old]
                 frontier[counts] = JointPlan(slots, layout, keys, estimates[width],
                                              sum(rotations), trees)
+                if _dominates(counts, base):
+                    base_pruned += comb(slots - 1, width) - i - 1
+                    break
 
     if not frontier:
         raise ValueError("no feasible rotation plan within the memory budget")

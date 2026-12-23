@@ -74,7 +74,7 @@ in that stage. Each edge creates one vertex. At least $|T|$ calls are
 necessary. Two lower bounds count additional vertices.
 
 1. The default `bound="path"` gives cost zero to entering a target or the
-   root and one to entering any other vertex. A 0–1 breadth-first search
+   root and one to entering any other vertex. A 0-1 breadth-first search
    gives the minimum auxiliary count $d(t)$ on a path to each target.
    Any complete tree contains a path to each target and needs at least
    $|T|+\max_{t\in T} d(t)$ rotations. The empty stage of rotations costs zero.

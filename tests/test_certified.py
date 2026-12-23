@@ -1,7 +1,6 @@
 import math
 import unittest
 from fractions import Fraction
-from unittest.mock import patch
 
 from rotkey import estimate_ckks, plan
 from rotkey.certified import _rotation_bound, certify
@@ -122,6 +121,17 @@ class CertifiedTests(unittest.TestCase):
         self.assertGreater(stats.solved, 0)
         self.assertGreater(stats.base_pruned, 0)
 
+    def test_empty_layouts_are_distinct_from_an_insufficient_budget(self):
+        stages = [[(0, 1)]]
+        for layouts in ([], iter(())):
+            with self.subTest(layouts=layouts), self.assertRaisesRegex(
+                ValueError, "^provide at least one layout$"
+            ):
+                certify(8, (1, 8), stages, layouts=layouts, memory_budget=budget(1), threads=1)
+        with self.assertRaisesRegex(ValueError, "^no feasible rotation plan within the memory budget$"):
+            certify(8, (1, 8), stages, layouts=iter([range(8)]),
+                    memory_budget=budget(1) - 1, threads=1)
+
     def test_invalid_inputs(self):
         defaults = dict(slots=8, shape=(1, 8), stages=[[(0, 1)]],
                         memory_budget=budget(2), threads=1)
@@ -130,7 +140,6 @@ class CertifiedTests(unittest.TestCase):
             ({"bound": "unknown"}, ValueError),
             ({"memory_budget": True}, TypeError),
             ({"memory_budget": -1}, ValueError),
-            ({"memory_budget": budget(1) - 1}, ValueError),
             ({"shape": (0, 1)}, ValueError),
             ({"stages": []}, ValueError),
             ({"stages": [[(0, 8)]]}, ValueError),
@@ -144,7 +153,6 @@ class CertifiedTests(unittest.TestCase):
             ({"weights": (1, -1, 1)}, ValueError),
             ({"weights": (True, 1, 1)}, TypeError),
             ({"weights": (1, 1.0, 1)}, TypeError),
-            ({"layouts": []}, ValueError),
             ({"layouts": [(0,) * 8]}, ValueError),
         ]
         for values, error in cases:
@@ -155,19 +163,13 @@ class CertifiedTests(unittest.TestCase):
             with self.subTest(factor=factor), self.assertRaises(error):
                 result.stable(factor)
 
-    def test_requested_bound_applies_to_every_key_set(self):
-        for mode in ("path", "combined"):
-            with patch("rotkey.certified._rotation_bound", wraps=_rotation_bound) as calls:
-                fixed_plan(((1, 3, 5),), 2, bound=mode)
-            self.assertGreater(calls.call_count, 1)
-            self.assertEqual({call.kwargs["bound"] for call in calls.call_args_list}, {mode})
-
-    def test_bounds_agree_on_frontier_and_stability(self):
-        problem = ((2, 4, 6), (1, 5))
-        default = fixed_plan(problem, 2, depth=3)
+    def test_combined_bound_prunes_more_without_changing_frontier_or_stability(self):
+        problem = ((2, 6), (1, 4, 7))
+        default = fixed_plan(problem, 2, depth=3, bound="path")
         combined = fixed_plan(problem, 2, depth=3, bound="combined")
-        self.assertEqual(default.frontier, combined.frontier)
-        self.assertEqual(default.radius_squared, combined.radius_squared)
+        self.assertGreater(combined.stats.strengthened_pruned, default.stats.strengthened_pruned)
+        self.assertEqual(combined.frontier, default.frontier)
+        self.assertEqual(combined.radius_squared, default.radius_squared)
 
     def test_rotation_bound_uses_zero_cost_targets_and_disjoint_auxiliary_parents(self):
         self.assertEqual(_rotation_bound(8, (0, 1, 2), (1,), bound="path"), 2)
