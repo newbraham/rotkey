@@ -1,50 +1,11 @@
 import unittest
-from collections import Counter
 from dataclasses import replace
-from types import SimpleNamespace
-from weakref import WeakSet
 
-from examples.measure_queries import evaluate, prefix_plan
-from rotkey import estimate_ckks, plan
+from examples.measure_queries import prefix_plan
+from rotkey import plan
 from rotkey.joint import Stage, optimize_joint
 from rotkey.memory import estimate_memory
-
-
-class Trace:
-    class Cipher:
-        def __init__(self, level):
-            self.level = level
-
-    def __init__(self):
-        self.live = WeakSet()
-        self.stages = []
-
-    def record(self, level):
-        result = self.Cipher(level)
-        self.live.add(result)
-        self.stages[-1].append(Counter(x.level for x in self.live))
-        return result
-
-    def MakeCKKSPackedPlaintext(self, data):
-        return data
-
-    def Encrypt(self, public, plaintext):
-        self.stages.append([])
-        return self.record(0)
-
-    def EvalRotate(self, value, key):
-        return self.record(value.level)
-
-    def EvalMult(self, left, right):
-        if left is right:
-            self.stages.append([])
-        return self.record(left.level + 1)
-
-    def EvalAdd(self, left, right):
-        return self.record(left.level)
-
-    def Decrypt(self, secret, value):
-        return SimpleNamespace(SetLength=lambda n: None, GetRealPackedValue=list)
+from tests._helpers import budget, verify_memory_matches_trace
 
 
 class MemoryTests(unittest.TestCase):
@@ -68,43 +29,19 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(second.peak_by_level, ((0, 1), (1, 2), (2, 1)))
         self.assertEqual(second.peak_live, 5)
 
-    def check_trace(self, selected):
-        trace = Trace()
-        pair = SimpleNamespace(publicKey=None, secretKey=None)
-        tables = [dict.fromkeys(stage.offsets) for stage in selected.stages]
-        evaluate(trace, pair, selected.stages, tables, SimpleNamespace(tolist=list))
-        self.assertFalse(trace.live)
-
-        def size(counts):
-            limbs = sum((selected.estimate.depth + 2 - k) * n for k, n in counts.items())
-            return 16 * selected.estimate.ring_dimension * limbs
-
-        result = estimate_memory(selected)
-        for stage, calls in zip(result.stages, trace.stages, strict=True):
-            peak = max(calls, key=size)
-            self.assertEqual(stage.peak_bytes, size(peak))
-            self.assertEqual(stage.peak_live, max(c.total() for c in calls))
-            self.assertEqual(stage.peak_by_level, tuple(sorted(peak.items())))
-        all_calls = [call for calls in trace.stages for call in calls]
-        self.assertEqual(result.peak_live, max(c.total() for c in all_calls))
-        self.assertEqual(result.peak_bytes, max(map(size, all_calls)))
-        self.assertEqual(dict(result.peak_by_level), max(all_calls, key=size))
-
     def test_trace_for_prefix_and_joint_plans(self):
         support = [[(0, i) for i in offsets]
                    for offsets in ((0, 1, 3, 4, 5, 6), (3, 5, 7), (0, 1))]
-        settings = dict(depth=5, threads=1)
-        budget = estimate_ckks(plan(4096, [1, 2]), **settings).rss_bytes
-        self.check_trace(prefix_plan((1, 8), support, memory_budget=budget, **settings))
-        self.check_trace(optimize_joint(4096, (1, 8), support, memory_budget=budget,
-                                        layouts=[range(8)], **settings))
+        settings = dict(depth=5, threads=1, memory_budget=budget(4096, 2, depth=5))
+        verify_memory_matches_trace(prefix_plan((1, 8), support, **settings))
+        verify_memory_matches_trace(optimize_joint(4096, (1, 8), support, layouts=[range(8)], **settings))
 
     def test_trace_for_shared_and_unmasked_parents(self):
         selected = optimize_joint(8, (1, 8), [[(0, 0)]], depth=3, memory_budget=0)
         tree = Stage((2, 3, 5, 7), ((1, 0, 1), (2, 1, 1), (3, 1, 2),
                                     (4, 2, 2), (5, 4, 1), (7, 3, 4)))
-        self.check_trace(replace(selected, stages=(*selected.stages, tree),
-                                 keys=(1, 2, 4), operations=6))
+        shared = replace(selected, stages=(*selected.stages, tree), keys=(1, 2, 4), operations=6)
+        verify_memory_matches_trace(shared)
 
     def test_invalid_input(self):
         selected = optimize_joint(8, (1, 8), [[(0, 0)]], memory_budget=0)
