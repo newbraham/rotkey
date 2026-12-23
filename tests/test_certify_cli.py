@@ -111,6 +111,27 @@ class CertifyCommandTests(unittest.TestCase):
                 self.assertEqual(over.returncode, 0, over.stderr)
                 self.assertNotIn("Traceback", over.stderr)
 
+    @unittest.skipUnless(hasattr(sys, "get_int_max_str_digits"), "no decimal conversion limit")
+    def test_unprintable_radius_exits_without_partial_output(self):
+        path = self.write_workload({
+            "shape": [1, 8],
+            "stages": [[[0, 1], [0, 3], [0, 5]]],
+            "layouts": [list(range(8))],
+        })
+        huge = "1" + "0" * 400
+        for extra in ((), ("--json",)):
+            with self.subTest(extra=extra):
+                proc = subprocess.run(
+                    [sys.executable, "-X", "int_max_str_digits=640", "-m", "rotkey", "certify",
+                     "--slots", "8", "--threads", "1", "--memory-budget", "48MiB",
+                     "--workload", str(path), "--weights", f"{huge},1/{huge},1", *extra],
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("stability radius", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
     def test_infeasible_budget_exits_with_status_one(self):
         path = self.write_workload({"shape": [1, 4], "stages": [[[0, 1]]]})
         proc = self.run_cli(path, "--json", budget="1MiB")

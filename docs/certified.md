@@ -44,7 +44,9 @@ emitted as strings so `Fraction(...)` recovers them without rounding. A
 universal certificate sets `universal` to `true` and both `rival` and
 `radius_squared` to `null`. The command exits with status `0` on success,
 `1` when no plan fits the memory budget (`InfeasibleError`), and `2` on
-invalid options or workloads.
+invalid options or workloads. If the exact squared radius exceeds
+Python's decimal conversion limit, the CLI exits with status `2` before
+writing any output. The Python API still returns the exact fraction.
 
 ## The decision
 

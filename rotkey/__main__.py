@@ -236,14 +236,18 @@ def _certify(argv: list[str]) -> None:
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
 
-    universal = result.rival is None
+    try:
+        radius = None if result.rival is None else str(result.radius_squared)
+    except ValueError:
+        parser.error("stability radius exceeds Python's decimal conversion limit")
+
     if args.json:
         output = {
             "selected": asdict(result.selected),
             "frontier": [asdict(item) for item in result.frontier],
             "rival": None if result.rival is None else asdict(result.rival),
-            "radius_squared": None if universal else str(result.radius_squared),
-            "universal": universal,
+            "radius_squared": radius,
+            "universal": radius is None,
             "stats": {**asdict(result.stats), "pruned": result.stats.pruned},
             "weights": [str(weight) for weight in result.weights],
             "queries": result.queries,
@@ -256,7 +260,7 @@ def _certify(argv: list[str]) -> None:
     print(f"Queries: {result.queries}")
     print("Weights:", ", ".join(map(str, result.weights)))
     print(f"Frontier: {len(result.frontier)}")
-    if universal:
+    if radius is None:
         print("Stability radius^2: inf (universal)")
         print("Rival: none")
     else:
@@ -264,7 +268,7 @@ def _certify(argv: list[str]) -> None:
             factor = f" (max factor: {math.sqrt(float(result.radius_squared)):.4f})"
         except OverflowError:
             factor = ""
-        print(f"Stability radius^2: {result.radius_squared}{factor}")
+        print(f"Stability radius^2: {radius}{factor}")
         print(f"Rival: keys={len(result.rival.keys)}, operations={result.rival.operations}")
     stats = result.stats
     print(
