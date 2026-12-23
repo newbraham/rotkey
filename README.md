@@ -353,6 +353,13 @@ CI runs 5,000 inputs per pull request and push to `main`, and 100,000 weekly.
 To replay a failure, download and extract the `fuzz-failures` artifact and run
 `python -m tests.fuzz_rotkey path/to/failing-input`.
 
+## Citation
+
+Select **Cite this repository** on GitHub to copy a citation from
+[CITATION.cff](CITATION.cff). Add the DOI for the version you used. If it
+has no DOI, include the version number and a link to its
+[GitHub release](https://github.com/newbraham/rotkey/releases).
+
 ## License
 
 [MIT](LICENSE)

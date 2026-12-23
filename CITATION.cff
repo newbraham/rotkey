@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+type: software
+title: rotkey
+message: >-
+  Please cite the version of rotkey you used. Include its version-specific
+  DOI if available. Otherwise, link to the corresponding GitHub release.
+authors:
+  - given-names: Gabriel
+    family-names: Oka Duarte
+    orcid: https://orcid.org/0009-0006-0622-8286
+abstract: >-
+  rotkey plans CKKS slot rotations before key generation. It compares the
+  number of rotation calls and the estimated memory for each key set, then
+  selects a plan within a memory budget.
+repository-code: https://github.com/newbraham/rotkey
+license: MIT
+keywords:
+  - CKKS
+  - homomorphic encryption
+  - slot rotations
+  - rotation keys
+  - memory optimization
