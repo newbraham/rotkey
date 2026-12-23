@@ -9,6 +9,7 @@ from math import comb, gcd, inf
 from typing import Literal
 
 from rotkey._ckks import _estimate_for_keys
+from rotkey._search import InfeasibleError
 from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape, _signed
 
 
@@ -53,6 +54,29 @@ def _rational(value: int | Fraction) -> Fraction:
     return Fraction(value)
 
 
+def _suffix_height(slots: int, targets: set[int], keys: tuple[int, ...]) -> int:
+    owners = {target: target for target in targets}
+    frontier = list(targets)
+    height = 1
+    while frontier:
+        next_frontier = []
+        for child in frontier:
+            owner = owners[child]
+            for key in keys:
+                parent = (child - key) % slots
+                if parent == 0:
+                    return height
+                if parent in owners:
+                    if owners[parent] != owner:
+                        return height
+                else:
+                    owners[parent] = owner
+                    next_frontier.append(parent)
+        frontier = next_frontier
+        height += 1
+    raise AssertionError("reachable targets must lead back to the root")
+
+
 def _rotation_bound(
     slots: int, offsets: Iterable[int], keys: tuple[int, ...], *, bound: str
 ) -> int | float:
@@ -81,7 +105,7 @@ def _rotation_bound(
                     queue.appendleft(child)
 
     path = max(distance[target] for target in targets)
-    if bound == "path":
+    if bound == "path" or len(targets) == 1 or len(keys) == 1:
         return len(targets) + path
 
     used_parents = terminals.copy()
@@ -91,7 +115,10 @@ def _rotation_bound(
         if parents.isdisjoint(used_parents):
             used_parents.update(parents)
             packed += 1
-    return len(targets) + max(packed, path)
+    combined = len(targets) + max(packed, path)
+    if bound == "suffix" and packed == len(targets):
+        return max(combined, len(targets) * _suffix_height(slots, targets, keys))
+    return combined
 
 
 def _minimum_stage(
@@ -130,7 +157,7 @@ def certify(
     memory_budget: int, queries: int = 1, weights: Iterable[int | Fraction] | None = None,
     layouts: Iterable[Iterable[int]] | None = None, depth: int = 2, scale_bits: int = 50,
     ring_dimension: int | None = None, threads: int | None = None,
-    bound: Literal["path", "combined"] = "path",
+    bound: Literal["path", "combined", "suffix"] = "path",
 ) -> Certificate:
     """Certify plans for row-major logical (destination, source) pairs per stage.
 
@@ -141,15 +168,16 @@ def certify(
     Allow at least 2 * len(stages) - 1 levels for masks and interstage squares.
 
     The path bound counts unavoidable intermediate rotations. The combined
-    bound also counts targets that need distinct intermediate parents.
+    bound accounts for targets that need distinct intermediate parents.
+    The suffix bound also checks for disjoint final segments of rotation paths.
     The frontier contains one executable witness per nondominated count vector,
     sorted by that vector. The first minimum-cost vector wins a center tie.
     A stable choice stays optimal, possibly tied, for every price in the box.
     This covers count costs, excluding ciphertext memory and wall-clock time.
     """
     rows, cols = _shape(slots, shape)
-    if bound not in ("path", "combined"):
-        raise ValueError("bound must be path or combined")
+    if bound not in ("path", "combined", "suffix"):
+        raise ValueError("bound must be path, combined or suffix")
     if slots > 16:
         raise ValueError("certification supports at most 16 slots")
     if type(memory_budget) is not int:
@@ -230,7 +258,7 @@ def certify(
                     break
 
     if not frontier:
-        raise ValueError("no feasible rotation plan within the memory budget")
+        raise InfeasibleError("no feasible rotation plan within the memory budget")
 
     ordered = sorted(frontier)
     selected = min(ordered, key=lambda counts: sum(w * n for w, n in zip(effective, counts)))

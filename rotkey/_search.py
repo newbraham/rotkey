@@ -10,6 +10,10 @@ _MAX_EDGES = 1_000_000
 MAX_STEPS = 1_000_000
 
 
+class InfeasibleError(ValueError):
+    """No plan satisfies the supplied budgets or planning limits."""
+
+
 class StepLimitError(ValueError):
     """The decomposed plan exceeds the explicit step limit."""
 

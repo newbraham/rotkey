@@ -1,11 +1,13 @@
 import argparse
 import json
+import math
 import re
 import sys
 from dataclasses import asdict
+from fractions import Fraction
 from pathlib import Path
 
-from rotkey import Optimization, calibrate_openfhe, estimate_ckks, optimize, plan
+from rotkey import InfeasibleError, Optimization, calibrate_openfhe, estimate_ckks, optimize, plan
 from rotkey._search import MAX_STEPS
 from rotkey.joint import optimize_joint
 
@@ -25,6 +27,43 @@ def _budget(value: str) -> int:
         raise argparse.ArgumentTypeError("use a whole number of bytes or a size such as 512MiB")
     units = {None: 1, "B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
     return int(match[1]) * units[match[2]]
+
+
+def _weights(value: str) -> tuple[Fraction, ...]:
+    parts = [part.strip() for part in value.split(",")]
+    if not parts or any(not re.fullmatch(r"[+-]?[0-9]+(?:/[0-9]+)?", part) for part in parts):
+        raise argparse.ArgumentTypeError(
+            "use comma-separated integers or fractions such as 1,2,1 or 1/2,1/2,1"
+        )
+    try:
+        return tuple(Fraction(part) for part in parts)
+    except ZeroDivisionError as error:
+        raise argparse.ArgumentTypeError("weight denominator must be nonzero") from error
+
+
+def _load_joint_workload(path: Path) -> tuple[tuple[int, int], list, list | None]:
+    workload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(workload, dict) or workload.keys() not in (
+        {"shape", "stages"}, {"shape", "stages", "layouts"},
+    ):
+        raise ValueError("workload must be a JSON object with shape, stages, and optional layouts")
+    shape = workload["shape"]
+    if not isinstance(shape, list) or len(shape) != 2:
+        raise ValueError("shape must be a JSON array of [rows, cols]")
+    stages = workload["stages"]
+    if not isinstance(stages, list):
+        raise ValueError("stages must be a JSON array")
+    for index, stage in enumerate(stages, 1):
+        if not isinstance(stage, list) or any(
+            not isinstance(edge, list) or len(edge) != 2 for edge in stage
+        ):
+            raise ValueError(f"stage {index} must be a JSON array of [destination, source] pairs")
+    layouts = workload.get("layouts")
+    if "layouts" in workload and (
+        not isinstance(layouts, list) or any(not isinstance(layout, list) for layout in layouts)
+    ):
+        raise ValueError("layouts must be a JSON array of slot mapping arrays")
+    return tuple(shape), stages, layouts
 
 
 def _optimize(argv: list[str]) -> None:
@@ -141,34 +180,17 @@ def _joint(argv: list[str]) -> None:
     if cost and (args.profile is None or args.queries is None):
         parser.error("cost-based planning requires both --profile and --queries")
     try:
-        workload = json.loads(args.workload.read_text(encoding="utf-8"))
-        if not isinstance(workload, dict) or workload.keys() not in (
-            {"shape", "stages"}, {"shape", "stages", "layouts"},
-        ):
-            raise ValueError("workload must be a JSON object with shape, stages, and optional layouts")
-        shape = workload["shape"]
-        if not isinstance(shape, list) or len(shape) != 2:
-            raise ValueError("shape must be a JSON array of [rows, cols]")
-        stages = workload["stages"]
-        if not isinstance(stages, list):
-            raise ValueError("stages must be a JSON array")
-        for index, stage in enumerate(stages, 1):
-            if not isinstance(stage, list) or any(
-                not isinstance(edge, list) or len(edge) != 2 for edge in stage
-            ):
-                raise ValueError(f"stage {index} must be a JSON array of [destination, source] pairs")
-        layouts = workload.get("layouts")
-        if "layouts" in workload and (
-            not isinstance(layouts, list) or any(not isinstance(layout, list) for layout in layouts)
-        ):
-            raise ValueError("layouts must be a JSON array of slot mapping arrays")
+        shape, stages, layouts = _load_joint_workload(args.workload)
         if cost:
-            _cost_plan(args, tuple(shape), stages, layouts)
+            _cost_plan(args, shape, stages, layouts)
             return
         result = optimize_joint(
-            args.slots, tuple(shape), stages, memory_budget=args.memory_budget,
+            args.slots, shape, stages, memory_budget=args.memory_budget,
             layouts=layouts, **_settings(args),
         )
+    except InfeasibleError as error:
+        print(f"{parser.prog}: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
 
@@ -177,6 +199,84 @@ def _joint(argv: list[str]) -> None:
         return
 
     _print_joint(result)
+
+
+def _certify(argv: list[str]) -> None:
+    from rotkey.certified import certify
+
+    parser = argparse.ArgumentParser(
+        prog="rotkey certify",
+        description="Certify exact small CKKS rotation plans and weight stability.",
+    )
+    _options(parser)
+    parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
+    parser.add_argument(
+        "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
+    )
+    parser.add_argument("--queries", type=int, default=1, help="positive number of queries (default: 1)")
+    parser.add_argument(
+        "--weights", type=_weights,
+        help="comma-separated positive integers or fractions for (keys, rot1, mask1, ...)",
+    )
+    parser.add_argument(
+        "--bound", choices=("path", "combined", "suffix"), default="path",
+        help="lower bound used during pruning (default: path)",
+    )
+    args = parser.parse_args(argv)
+    try:
+        shape, stages, layouts = _load_joint_workload(args.workload)
+        result = certify(
+            args.slots, shape, stages, memory_budget=args.memory_budget,
+            queries=args.queries, weights=args.weights, layouts=layouts,
+            bound=args.bound, **_settings(args),
+        )
+    except InfeasibleError as error:
+        print(f"{parser.prog}: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
+    except (OSError, ValueError, TypeError) as error:
+        parser.error(str(error))
+
+    try:
+        radius = None if result.rival is None else str(result.radius_squared)
+    except ValueError:
+        parser.error("stability radius exceeds Python's decimal conversion limit")
+
+    if args.json:
+        output = {
+            "selected": asdict(result.selected),
+            "frontier": [asdict(item) for item in result.frontier],
+            "rival": None if result.rival is None else asdict(result.rival),
+            "radius_squared": radius,
+            "universal": radius is None,
+            "stats": {**asdict(result.stats), "pruned": result.stats.pruned},
+            "weights": [str(weight) for weight in result.weights],
+            "queries": result.queries,
+            "bound": args.bound,
+        }
+        print(json.dumps(output, allow_nan=False))
+        return
+
+    print(f"Bound: {args.bound}")
+    print(f"Queries: {result.queries}")
+    print("Weights:", ", ".join(map(str, result.weights)))
+    print(f"Frontier: {len(result.frontier)}")
+    if radius is None:
+        print("Stability radius^2: inf (universal)")
+        print("Rival: none")
+    else:
+        try:
+            factor = f" (max factor: {math.sqrt(float(result.radius_squared)):.4f})"
+        except OverflowError:
+            factor = ""
+        print(f"Stability radius^2: {radius}{factor}")
+        print(f"Rival: keys={len(result.rival.keys)}, operations={result.rival.operations}")
+    stats = result.stats
+    print(
+        f"Search stats: solved={stats.solved}, pruned={stats.pruned} "
+        f"(base={stats.base_pruned}, strengthened={stats.strengthened_pruned}), "
+        f"infeasible={stats.infeasible}"
+    )
+    _print_joint(result.selected)
 
 
 def _print_joint(result) -> None:
@@ -201,11 +301,14 @@ def main() -> None:
     if sys.argv[1:2] == ["joint"]:
         _joint(sys.argv[2:])
         return
+    if sys.argv[1:2] == ["certify"]:
+        _certify(sys.argv[2:])
+        return
 
     parser = argparse.ArgumentParser(
         prog="rotkey",
         description="Plan rotation keys for CKKS slot rotations.",
-        epilog="For memory budgets, see rotkey optimize --help or rotkey joint --help.",
+        epilog="For memory budgets and certificates, see rotkey optimize --help, rotkey joint --help, or rotkey certify --help.",
     )
     _options(parser)
     parser.add_argument("--radix", "--r", type=int, help="base for decomposing rotations")

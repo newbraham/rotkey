@@ -53,9 +53,9 @@ class JointCommandTests(unittest.TestCase):
             ("invalid edge", json.dumps(dict(workload, stages=[[[0, 3, 5]]])), "8MiB"),
             ("out of range index", json.dumps(dict(workload, stages=[[[0, 6]]])), "8MiB"),
             ("null layouts", json.dumps(dict(workload, layouts=None)), "8MiB"),
+            ("empty layouts", json.dumps(dict(workload, layouts=[])), "8MiB"),
             ("invalid layout", json.dumps(dict(workload, layouts=[[0, 0, 2, 3, 4, 5]])), "8MiB"),
             ("invalid budget unit", json.dumps(workload), "8MB"),
-            ("infeasible budget", json.dumps(workload), "1MiB"),
         ]
         with TemporaryDirectory() as tmp:
             path = Path(tmp, "joint.json")
@@ -67,3 +67,14 @@ class JointCommandTests(unittest.TestCase):
                     self.assertIn("rotkey joint: error:", proc.stderr)
                     self.assertNotIn("Traceback", proc.stderr)
                     self.assertEqual(proc.stdout, "")
+
+    def test_infeasible_budget_exits_with_status_one(self):
+        workload = {"shape": [2, 3], "stages": [[[0, 3]]]}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "joint.json")
+            path.write_text(json.dumps(workload), encoding="utf-8")
+            proc = self.run_cli(path, "--json", budget="1MiB")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("rotkey joint:", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(proc.stdout, "")

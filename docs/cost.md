@@ -51,6 +51,9 @@ The JSON includes `environment`, `queries`, `total_ms`, `average_ms`,
 `planning_ms`, `selected` and `frontier`. The first entry is the selection.
 Within an entry, `strategy` indicates how the plan was generated. Even if a
 compact prefix plan wins, its time includes work spent on alternatives.
+The CLI exits with status `0` on success, `1` when no plan satisfies the
+budgets or planning limits (`InfeasibleError`), and `2` on invalid inputs
+or mismatched profile settings.
 
 ## Constraints and search
 

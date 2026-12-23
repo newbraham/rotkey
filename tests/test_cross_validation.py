@@ -144,15 +144,16 @@ class CrossValidationTests(unittest.TestCase):
                 slots, (rows, cols), stages, memory_budget=limit,
                 layouts=fixed_layout, depth=depth, threads=1, bound="path",
             )
-            combined_cert = certify(
-                slots, (rows, cols), stages, memory_budget=limit,
-                layouts=fixed_layout, depth=depth, threads=1, bound="combined",
-            )
-            self.assertEqual(combined_cert.frontier, path_cert.frontier)
-            self.assertEqual(combined_cert.selected, path_cert.selected)
-            self.assertEqual(combined_cert.rival, path_cert.rival)
-            self.assertEqual(combined_cert.radius_squared, path_cert.radius_squared)
-            self.assertGreaterEqual(combined_cert.stats.strengthened_pruned, path_cert.stats.strengthened_pruned)
+            for bound in ("combined", "suffix"):
+                other = certify(
+                    slots, (rows, cols), stages, memory_budget=limit,
+                    layouts=fixed_layout, depth=depth, threads=1, bound=bound,
+                )
+                self.assertEqual(other.frontier, path_cert.frontier)
+                self.assertEqual(other.selected, path_cert.selected)
+                self.assertEqual(other.rival, path_cert.rival)
+                self.assertEqual(other.radius_squared, path_cert.radius_squared)
+                self.assertGreaterEqual(other.stats.strengthened_pruned, path_cert.stats.strengthened_pruned)
 
             cert_vectors = [counts(w) for w in path_cert.frontier]
             joint = optimize_joint(

@@ -14,7 +14,7 @@ import atheris
 
 with atheris.instrument_imports(include=["rotkey"]):
     from examples.measure_queries import evaluate
-    from rotkey import PlanningWork, estimate_ckks, optimize, plan
+    from rotkey import InfeasibleError, PlanningWork, estimate_ckks, optimize, plan
     from rotkey.__main__ import main
     from rotkey.certified import certify
     from rotkey.cost import optimize_cost
@@ -186,42 +186,40 @@ def fuzz_certified_and_cross_validate(data):
     fixed_layout = [range(size)] if data.ConsumeBool() else None
     has_non_identity = any(dst != src for stage in stages for dst, src in stage)
 
+    def certificate(bound):
+        return certify(
+            slots, shape, stages, memory_budget=limit, queries=queries, weights=weights,
+            layouts=fixed_layout, depth=depth, threads=1, bound=bound,
+        )
+
     if capacity == 0 and has_non_identity:
         for fn in (
-            lambda: certify(
-                slots, shape, stages, memory_budget=limit, queries=queries, weights=weights,
-                layouts=fixed_layout, depth=depth, threads=1, bound="path",
-            ),
-            lambda: certify(
-                slots, shape, stages, memory_budget=limit, queries=queries, weights=weights,
-                layouts=fixed_layout, depth=depth, threads=1, bound="combined",
-            ),
+            lambda: certificate("path"),
+            lambda: certificate("combined"),
+            lambda: certificate("suffix"),
             lambda: optimize_joint(
                 slots, shape, stages, memory_budget=limit, layouts=fixed_layout, depth=depth, threads=1,
             ),
         ):
             try:
                 fn()
-            except ValueError:
+            except InfeasibleError:
                 pass
             else:
                 raise AssertionError("expected infeasibility error with zero key budget")
         return
 
-    path_cert = certify(
-        slots, shape, stages, memory_budget=limit, queries=queries, weights=weights,
-        layouts=fixed_layout, depth=depth, threads=1, bound="path",
-    )
-    combined_cert = certify(
-        slots, shape, stages, memory_budget=limit, queries=queries, weights=weights,
-        layouts=fixed_layout, depth=depth, threads=1, bound="combined",
-    )
-    assert combined_cert.frontier == path_cert.frontier
-    assert combined_cert.selected == path_cert.selected
-    assert combined_cert.rival == path_cert.rival
-    assert combined_cert.radius_squared == path_cert.radius_squared
-    assert combined_cert.stats.strengthened_pruned >= path_cert.stats.strengthened_pruned
-    assert combined_cert.stats.solved <= path_cert.stats.solved
+    path_cert = certificate("path")
+    previous = path_cert
+    for bound in ("combined", "suffix"):
+        current = certificate(bound)
+        assert current.frontier == path_cert.frontier
+        assert current.selected == path_cert.selected
+        assert current.rival == path_cert.rival
+        assert current.radius_squared == path_cert.radius_squared
+        assert current.stats.strengthened_pruned >= previous.stats.strengthened_pruned
+        assert current.stats.solved <= previous.stats.solved
+        previous = current
 
     vectors = [counts_vector(witness) for witness in path_cert.frontier]
     assert vectors == sorted(vectors)
@@ -408,6 +406,7 @@ def fuzz_cli(data):
 
 def fuzz_cli_subcommands(data):
     subcommand = data.PickValueInList(["optimize", "joint", "joint_cost"])
+    expected_exit = None
     with TemporaryDirectory() as tmp:
         workload_path = Path(tmp, "workload.json")
         if subcommand == "optimize":
@@ -431,8 +430,11 @@ def fuzz_cli_subcommands(data):
                 payload = {"shape": list(shape), "stages": [[list(e) for e in s] for s in stages]}
                 workload_path.write_text(json.dumps(payload), encoding="utf-8")
                 budget_arg = data.PickValueInList(["1MiB", "16MiB", "48MiB"])
+                needs_key = any(d != s for stage in stages for d, s in stage)
+                expected_exit = 1 if needs_key and budget_arg == "1MiB" else 0
             else:
                 slots = 8
+                expected_exit = 2
                 workload_path.write_text(data.ConsumeUnicodeNoSurrogates(24), encoding="utf-8")
                 budget_arg = "16MiB"
             argv = [
@@ -449,6 +451,8 @@ def fuzz_cli_subcommands(data):
                 )
                 profile_path.write_text(json.dumps(asdict(prof)), encoding="utf-8")
                 queries = data.ConsumeIntInRange(0, 4)
+                if queries == 0:
+                    expected_exit = 2
                 argv.extend(["--profile", str(profile_path), "--queries", str(queries)])
 
         output, errors = StringIO(), StringIO()
@@ -461,9 +465,10 @@ def fuzz_cli_subcommands(data):
                     parsed = json.loads(output.getvalue())
                     assert not parsed["feasible"]
                 else:
-                    assert error.code in (1, 2)
+                    assert error.code == (2 if subcommand == "optimize" else expected_exit)
                     assert output.getvalue() == ""
                 return
+        assert expected_exit in (None, 0)
         parsed = json.loads(output.getvalue())
         assert isinstance(parsed, dict)
 

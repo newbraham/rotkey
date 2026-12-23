@@ -188,7 +188,8 @@ $$
 In the two-row example, one rotation and one mask give a score of 2.
 `joint.operations` counts rotations alone. Ties favor fewer
 rotations, then a shorter longest chain, then fewer keys. The heuristic
-can miss the optimum or reject a workload beyond its planning limits.
+can miss the optimum or reject a workload beyond its planning limits
+(`InfeasibleError`, exit status `1` on the CLI; invalid inputs exit `2`).
 The score excludes planning time and does not predict latency or noise.
 
 ### Run the two-row example with OpenFHE
