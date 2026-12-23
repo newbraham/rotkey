@@ -170,24 +170,33 @@ def _joint(argv: list[str]) -> None:
     parser.add_argument(
         "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
     )
+    parser.add_argument("--fast", action="store_true", help="use a count-based heuristic without a profile")
     parser.add_argument("--profile", type=Path, help="timing profile JSON for cost-based planning")
     parser.add_argument("--queries", type=int, help="positive number of queries sharing one setup")
     parser.add_argument("--intermediate-budget", type=_budget, help="peak ciphertext coefficient bytes")
     parser.add_argument("--max-candidates", type=int, help="stop after this many candidate plans")
     args = parser.parse_args(argv)
-    cost = any(x is not None for x in (args.profile, args.queries, args.intermediate_budget,
-                                       args.max_candidates))
-    if cost and (args.profile is None or args.queries is None):
-        parser.error("cost-based planning requires both --profile and --queries")
+    cost = any(x is not None for x in (args.profile, args.intermediate_budget, args.max_candidates))
+    if args.fast:
+        if cost:
+            parser.error("--fast cannot be combined with --profile, --intermediate-budget or --max-candidates")
+    elif cost or args.queries is not None:
+        if args.profile is None or args.queries is None:
+            parser.error("cost-based planning requires both --profile and --queries")
     try:
         shape, stages, layouts = _load_joint_workload(args.workload)
         if cost:
             _cost_plan(args, shape, stages, layouts)
             return
-        result = optimize_joint(
-            args.slots, shape, stages, memory_budget=args.memory_budget,
-            layouts=layouts, **_settings(args),
-        )
+        settings = _settings(args)
+        planner = optimize_joint
+        if args.fast:
+            from rotkey.fast import optimize_fast
+            planner = optimize_fast
+            if args.queries is not None:
+                settings["queries"] = args.queries
+        result = planner(args.slots, shape, stages, memory_budget=args.memory_budget,
+                         layouts=layouts, **settings)
     except InfeasibleError as error:
         print(f"{parser.prog}: {error}", file=sys.stderr)
         raise SystemExit(1) from None

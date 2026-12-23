@@ -192,6 +192,60 @@ can miss the optimum or reject a workload beyond its planning limits
 (`InfeasibleError`, exit status `1` on the CLI; invalid inputs exit `2`).
 The score excludes planning time and does not predict latency or noise.
 
+### Planning without a timing profile
+
+`rotkey joint --fast` ranks plans by the same operation counts as the
+[small-instance certifier](certified.md). It returns a `JointPlan` that
+you can run with the evaluator below. The default is one query and unit
+prices. To give keys a higher price, use the Python API.
+
+```python
+from rotkey.fast import optimize_fast
+
+options = dict(
+    slots=8, shape=(1, 8), stages=[[(0, 1), (0, 3)]], layouts=[range(8)],
+    memory_budget=16 * 1024**2, threads=1, weights=(2, 1, 1),
+)
+once = optimize_fast(**options, queries=1)
+repeated = optimize_fast(**options, queries=4)
+assert (len(once.keys), once.operations) == (1, 3)
+assert (len(repeated.keys), repeated.operations) == (2, 2)
+```
+
+For one query, the key for shift 1 also reaches shift 3 in three steps.
+A second key costs two units and saves one rotation per query. After four
+queries it saves four units for the same two-unit setup cost. Both plans
+need two masks per query.
+
+With $q$ queries, the planner minimizes the following score over its
+candidates.
+
+$$
+w_K |K| + q \sum_j (w_{R,j} R_j + w_{M,j} |S_j|).
+$$
+
+Supply positive integers or `Fraction` values in the order
+`(keys, rotations_1, masks_1, rotations_2, masks_2, ...)`.
+Ties favor the lexicographically smallest count vector in that order.
+An offset of zero contributes one mask. `operations` counts rotations
+for one query, even when the score covers several.
+
+For each layout, the heuristic tries direct keys, walks with a single
+key, and chains through sorted offsets in either direction. It tries
+frequent gaps and powers of two as strides. Spare keys can replace the
+most expensive gaps with single rotations. It counts shared steps before
+expanding the winning plan and skips candidates above one million steps.
+
+The search can miss a feasible plan or a lower score. The score gives
+neither a time prediction nor a certificate of optimality. The budget
+covers estimated rotation-key RSS. If no candidate fits the budget and
+step limit, `optimize_fast` raises `InfeasibleError` and the CLI exits
+with status `1`. Invalid arguments give status `2`.
+Allow at least $2s-1$ levels of depth
+for $s$ stages with a square between stages. Use the
+[cost planner](cost.md) for a timing profile, an intermediate memory
+budget or an explicit candidate limit.
+
 ### Run the two-row example with OpenFHE
 
 Install the [OpenFHE Python bindings](../README.md#estimate-rotation-key-memory-with-openfhe).
