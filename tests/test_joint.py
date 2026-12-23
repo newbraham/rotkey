@@ -2,7 +2,7 @@ import os
 import unittest
 import weakref
 
-from rotkey import estimate_ckks, plan
+from rotkey import InfeasibleError, estimate_ckks, plan
 from rotkey.joint import optimize_joint
 
 
@@ -74,7 +74,7 @@ class JointTests(unittest.TestCase):
         self.assertEqual(identity.keys, ())
         self.assertEqual(identity.estimate.rss_bytes, 0)
         self.assertEqual(list(identity.stages[0].rotations(9, self.fail)), [(0, 9)])
-        with self.assertRaises(ValueError):
+        with self.assertRaises(InfeasibleError):
             optimize_joint(8, (2, 2), [[(0, 1)]], memory_budget=budget(8, 1) - 1, threads=1)
 
     def test_releases_consumed_intermediates(self):
@@ -114,7 +114,6 @@ class JointTests(unittest.TestCase):
             ((1, 2), [[(-1, 0)]], None, ValueError),
             ((1, 2), [[(0, 2)]], None, ValueError),
             ((1, 2), [[(0, False)]], None, TypeError),
-            ((1, 2), [[(0, 1)]], [], ValueError),
             ((1, 2), [[(0, 1)]], [[0, 1], [2, 2]], ValueError),
             ((1, 2), [[(0, 1)]], [[0, 8]], ValueError),
             ((1, 2), [[(0, 1)]], [[0]], ValueError),
@@ -122,6 +121,12 @@ class JointTests(unittest.TestCase):
             with self.subTest(shape=shape, edges=edges, layouts=layouts):
                 with self.assertRaises(error):
                     optimize_joint(8, shape, edges, layouts=layouts, memory_budget=10**8)
+        for layouts in ([], iter(())):
+            with self.subTest(layouts=layouts), self.assertRaisesRegex(
+                ValueError, "^provide at least one layout$"
+            ) as caught:
+                optimize_joint(8, (1, 2), [[(0, 1)]], layouts=layouts, memory_budget=10**8)
+            self.assertNotIsInstance(caught.exception, InfeasibleError)
 
     def test_shared_routes_can_favor_a_different_key_set(self):
         targets = (1, 2, 3, 5)

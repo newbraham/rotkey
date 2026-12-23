@@ -59,7 +59,7 @@ class CostCommandTests(unittest.TestCase):
                      ("--intermediate-budget", "8MiB"), ("--max-candidates", "2"),
                      (*pair, "--depth", "3"), (*pair, "--threads", "2"),
                      (*pair, "--queries", "1" + "0" * 400),
-                     (*pair, "--queries", "0"), (*pair, "--intermediate-budget", "1")):
+                     (*pair, "--queries", "0")):
             with self.subTest(args=args):
                 proc = self.invoke(*args)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
@@ -69,3 +69,13 @@ class CostCommandTests(unittest.TestCase):
         proc = self.invoke(*pair)
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn("Traceback", proc.stderr)
+
+    def test_infeasible_budgets_exit_with_status_one(self):
+        pair = ("--profile", self.rates, "--queries", "1", "--json")
+        for extra in (("--intermediate-budget", "1"), ("--memory-budget", "1MiB")):
+            with self.subTest(extra=extra):
+                proc = self.invoke(*pair, *extra)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("rotkey joint:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertEqual(proc.stdout, "")

@@ -4,13 +4,13 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from heapq import heappop, heappush
-from itertools import combinations, pairwise
+from itertools import chain, combinations, pairwise
 from math import comb, gcd
 from typing import TypeVar
 
 from rotkey import CKKSEstimate, PlanningWork, optimize
 from rotkey._ckks import _estimate_for_keys, _validate_slots
-from rotkey._search import MAX_STEPS, StepLimitError
+from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 
 
 T = TypeVar("T")
@@ -280,8 +280,12 @@ def optimize_joint(
 
     estimate(0)
     edges = _edges(rows * cols, stages)
+    candidates = _checked_layouts(slots, rows, cols, layouts)
+    first_layout = next(candidates, None)
+    if first_layout is None:
+        raise ValueError("provide at least one layout")
     best = score = None
-    for layout in _checked_layouts(slots, rows, cols, layouts):
+    for layout in chain((first_layout,), candidates):
         groups = [tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
                   for stage in edges]
         masks = sum(map(len, groups))
@@ -290,9 +294,9 @@ def optimize_joint(
             continue
         weights = Counter(x for offsets in groups for x in offsets)
         if minimum and estimate(1).rss_bytes > memory_budget:
-            raise ValueError("memory budget cannot fit a rotation key")
+            raise InfeasibleError("memory budget cannot fit a rotation key")
         if minimum and estimate(2).rss_bytes > memory_budget and slots * len(weights) > MAX_STEPS:
-            candidates = _long_chains(slots, groups, weights)
+            plan_candidates = _long_chains(slots, groups, weights)
         else:
             try:
                 base = optimize(
@@ -302,8 +306,8 @@ def optimize_joint(
                 ).plan
             except StepLimitError:
                 continue
-            candidates = _trees(slots, groups, base, work)
-        for trees in candidates:
+            plan_candidates = _trees(slots, groups, base, work)
+        for trees in plan_candidates:
             calls = sum(len(stage.steps) for stage in trees)
             if calls > MAX_STEPS:
                 continue
@@ -313,5 +317,5 @@ def optimize_joint(
                 score = rank
                 best = JointPlan(slots, layout, used, estimate(len(used)), calls, tuple(trees))
     if best is None:
-        raise ValueError("no layout fits the planning limits")
+        raise InfeasibleError("no layout fits the planning limits")
     return best

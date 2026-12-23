@@ -9,7 +9,7 @@ from itertools import chain, pairwise
 from math import gcd
 
 from rotkey._ckks import _estimate_for_keys
-from rotkey._search import MAX_STEPS, StepLimitError
+from rotkey._search import MAX_STEPS, InfeasibleError
 from rotkey.certified import _counts, _rational
 from rotkey.joint import (
     JointPlan, Stage, _checked_layouts, _edges, _representative_edges_by_displacement,
@@ -190,7 +190,7 @@ def optimize_fast(
             else:
                 upper = mid
         if targets and not capacity:
-            raise ValueError("no feasible rotation plan within the memory budget")
+            raise InfeasibleError("no feasible rotation plan within the memory budget")
         for used, calls, trees in _candidates(
             slots, groups, targets, capacity, minimum, effective[1::2]
         ):
@@ -204,7 +204,7 @@ def optimize_fast(
                     break
 
     if best is None:
-        raise StepLimitError("no candidate fits the explicit step limit")
+        raise InfeasibleError("no candidate fits the explicit step limit")
     layout, used, operations, trees = best
     keys = tuple(sorted(_signed(key, slots) for key in used))
     return JointPlan(slots, layout, keys, estimate(len(keys)), operations, tuple(trees))

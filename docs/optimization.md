@@ -188,7 +188,8 @@ $$
 In the two-row example, one rotation and one mask give a score of 2.
 `joint.operations` counts rotations alone. Ties favor fewer
 rotations, then a shorter longest chain, then fewer keys. The heuristic
-can miss the optimum or reject a workload beyond its planning limits.
+can miss the optimum or reject a workload beyond its planning limits
+(`InfeasibleError`, exit status `1` on the CLI; invalid inputs exit `2`).
 The score excludes planning time and does not predict latency or noise.
 
 ### Planning without a timing profile
@@ -237,7 +238,10 @@ expanding the winning plan and skips candidates above one million steps.
 
 The search can miss a feasible plan or a lower score. The score gives
 neither a time prediction nor a certificate of optimality. The budget
-covers estimated rotation-key RSS. Allow at least $2s-1$ levels of depth
+covers estimated rotation-key RSS. If no candidate fits the budget and
+step limit, `optimize_fast` raises `InfeasibleError` and the CLI exits
+with status `1`. Invalid arguments give status `2`.
+Allow at least $2s-1$ levels of depth
 for $s$ stages with a square between stages. Use the
 [cost planner](cost.md) for a timing profile, an intermediate memory
 budget or an explicit candidate limit.

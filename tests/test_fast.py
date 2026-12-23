@@ -1,7 +1,7 @@
 import unittest
 from fractions import Fraction
 
-from rotkey import estimate_ckks, plan
+from rotkey import InfeasibleError, estimate_ckks, plan
 from rotkey.certified import certify
 from rotkey.fast import optimize_fast
 from rotkey.memory import estimate_memory
@@ -64,7 +64,7 @@ class FastTests(unittest.TestCase):
         ]:
             with self.subTest(options=options), self.assertRaises(error):
                 optimize_fast(8, (1, 2), [[(0, 0)]], **(dict(memory_budget=0) | options))
-        with self.assertRaises(ValueError):
+        with self.assertRaises(InfeasibleError):
             optimize_fast(8, (1, 2), [[(0, 1)]], memory_budget=budget(8, 1) - 1, threads=1)
 
     def test_queries_amortize_key_price_and_reuse_a_shared_prefix(self):
@@ -106,7 +106,7 @@ class FastTests(unittest.TestCase):
     def test_long_single_key_walk_is_rejected_before_expansion(self):
         slots = 1 << 26
         cap = estimate_ckks(plan(slots, [1]), ring_dimension=2 * slots, threads=1)
-        with self.assertRaisesRegex(ValueError, "step limit"):
+        with self.assertRaisesRegex(InfeasibleError, "step limit"):
             optimize_fast(slots, (1, 3), [[(0, 1), (0, 2)]], layouts=[(0, 1, slots // 2)],
                           ring_dimension=2 * slots, threads=1, memory_budget=cap.rss_bytes)
 

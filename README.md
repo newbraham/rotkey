@@ -130,9 +130,9 @@ API, memory limits and alternative plans. Calibrate on your target machine
 before using the predicted times.
 
 For 2, 4, 8 or 16 slots, [certify a rotation plan](docs/certified.md) without a
-timing profile. The Python API returns an exact frontier of operation
-counts for the layouts considered and a range of relative prices over
-which the selected plan stays optimal.
+timing profile using `rotkey certify` or `rotkey.certified.certify`. Both return
+an exact frontier of operation counts for the layouts considered and a range of
+relative prices over which the selected plan stays optimal.
 
 ## Estimate rotation-key memory without OpenFHE
 
@@ -351,8 +351,11 @@ run `ROTKEY_TEST_OPENFHE=1 OMP_NUM_THREADS=1 python -m unittest discover -v`.
 ### Fuzzing
 
 The optional Atheris tests check rotation paths, memory budgets, shared
-rotations on plaintext vectors, and CLI input validation. Run them in a
-CPython 3.14 virtual environment on Linux x86-64 from the repository root.
+rotations on plaintext vectors, exact certification and stability bounds,
+cost/memory/timing models, differential cross-validation against the
+certified Pareto frontier, and CLI input validation across subcommands.
+Run them in a CPython 3.14 virtual environment on Linux x86-64 from the
+repository root.
 
 ```sh
 python -m pip install --require-hashes --only-binary=:all: -r requirements-fuzz.txt
