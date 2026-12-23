@@ -93,6 +93,7 @@ def optimize_adaptive(
 
     Supply the same workload, key RSS budget and relative prices as optimize_fast.
     max_candidates limits individual key sets examined after the initial plan.
+    The initial pass reads all custom layouts and retains each distinct layout.
     Only workloads with at most 16 slots use exact multi-key search. Ties are stable.
     """
     factor = rational(factor)
@@ -107,10 +108,9 @@ def optimize_adaptive(
 
     choices, effective, estimate = _prepare(
         slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
-        ring_dimension, threads,
+        ring_dimension, threads, replay=True,
     )
-    candidates = tuple(choices)
-    initial = _fast_plan(slots, candidates, effective, estimate, memory_budget)
+    initial = _fast_plan(slots, choices(), effective, estimate, memory_budget)
     squared = factor * factor
     witnesses: dict[tuple[int, ...], Callable[[], JointPlan]] = {_counts(initial): lambda: initial}
     pending = set()
@@ -130,7 +130,7 @@ def optimize_adaptive(
                 del witnesses[old]
         witnesses[counts] = build
 
-    for layout, groups in candidates:
+    for layout, groups in choices():
         masks = tuple(map(len, groups))
         minimum = tuple(len(group) - (0 in group) for group in groups)
         targets = set().union(*groups) - {0}

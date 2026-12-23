@@ -42,6 +42,16 @@ class AdaptiveTests(unittest.TestCase):
         self.assertTrue(identity.stable)
         self.assertEqual(identity.selected.keys, ())
 
+    def test_zero_limit_still_checks_later_layouts_in_a_one_shot_input(self):
+        layouts = [(0, 1, 3), (0, 1, 3), (0, 1, 2)]
+        options = workload(shape=(1, 3), shifts=(1, 2), factor=1, max_candidates=0)
+        result = optimize_adaptive(**(options | dict(layouts=map(iter, layouts))))
+        self.assertEqual(result.selected.layout, (0, 1, 2))
+        self.assertTrue(result.stable)
+        self.assertEqual(result.examined, 0)
+        with self.assertRaises(ValueError):
+            optimize_adaptive(**(options | dict(layouts=iter([*layouts, (0, 1, 1)]))))
+
     def test_search_limit_is_not_weight_uncertainty(self):
         for limit in (0, 1):
             with self.subTest(limit=limit):

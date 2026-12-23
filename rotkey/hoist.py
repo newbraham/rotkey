@@ -114,20 +114,20 @@ def optimize_hoisted(
     """Minimize estimated setup plus queries times per-query cost heuristically.
 
     Inputs and the estimated rotation-key RSS budget follow optimize_fast.
+    The search retains each distinct custom layout for its second pass.
     Prices are relative units. Scratch memory for decompositions is excluded.
     """
     if not isinstance(prices, HoistPrices):
         raise TypeError("prices must be HoistPrices")
-    choices, _, estimate = _prepare(
+    choices, weights, estimate = _prepare(
         slots, shape, stages, memory_budget, queries, None, layouts, depth, scale_bits,
-        ring_dimension, threads,
+        ring_dimension, threads, replay=True,
     )
-    choices = tuple(choices)
-    stage_count = len(choices[0][1])
+    stage_count = (len(weights) - 1) // 2
     effective = (prices.key,) + (prices.rotation * queries, prices.mask * queries) * stage_count
-    incumbent = _fast_plan(slots, choices, effective, estimate, memory_budget)
+    incumbent = _fast_plan(slots, choices(), effective, estimate, memory_budget)
     best = _cost(incumbent, prices, queries)
-    for layout, groups in choices:
+    for layout, groups in choices():
         calls = sum(len(g) - (0 in g) for g in groups)
         if calls > MAX_STEPS or calls < 2:
             continue

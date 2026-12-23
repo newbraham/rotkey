@@ -11,7 +11,7 @@ from math import gcd
 from rotkey._ckks import _estimate_for_keys
 from rotkey._objective import count_vector, rational
 from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
-from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape, _signed
+from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _layouts, _shape, _signed
 
 
 _POPULAR_GENERATORS = 8
@@ -137,11 +137,11 @@ def optimize_fast(
         slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
         ring_dimension, threads,
     )
-    return _fast_plan(slots, choices, effective, estimate, memory_budget)
+    return _fast_plan(slots, choices(), effective, estimate, memory_budget)
 
 
 def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
-             ring_dimension, threads):
+             ring_dimension, threads, *, replay=False):
     rows, cols = _shape(slots, shape)
     if type(memory_budget) is not int:
         raise TypeError("memory_budget must be an integer number of bytes")
@@ -153,10 +153,12 @@ def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, dep
         raise ValueError("queries must be positive")
 
     edges = _edges(rows * cols, stages, regular_cols=cols if layouts is None else None)
-    candidates = _checked_layouts(slots, rows, cols, layouts)
-    first = next(candidates, None)
-    if first is None:
-        raise ValueError("provide at least one layout")
+    if layouts is not None:
+        candidates = _checked_layouts(slots, rows, cols, layouts)
+        first = next(candidates, None)
+        if first is None:
+            raise ValueError("provide at least one layout")
+        layouts = chain((first,), candidates)
     size = 1 + 2 * len(edges)
     prices = (1,) * size if weights is None else tuple(map(rational, weights))
     if len(prices) != size or any(price <= 0 for price in prices):
@@ -171,13 +173,17 @@ def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, dep
     if depth < 2 * len(edges) - 1:
         raise ValueError("depth must be at least twice the stage count minus one")
 
+    if replay and layouts is not None:
+        layouts = tuple(layouts)
+
     def choices():
-        for layout in chain((first,), candidates):
+        candidates = _layouts(slots, rows, cols) if layouts is None else layouts
+        for layout in candidates:
             groups = tuple(tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
                            for stage in edges)
             yield layout, groups
 
-    return choices(), effective, estimate
+    return choices, effective, estimate
 
 
 def _capacity(targets, estimate, memory_budget):

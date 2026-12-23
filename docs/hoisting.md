@@ -84,6 +84,11 @@ encryption, decryption, network traffic and backend-specific setup costs.
 The key budget covers estimated RSS growth for rotation keys. Account for
 temporary decomposition buffers separately.
 
+The planner generates the default layouts on each pass. For custom
+layouts, it reads the input once and keeps one tuple per distinct layout.
+It computes stage offsets on demand. This storage is outside the key
+budget. Use `itertools.islice(layouts, limit)` to search a smaller subset.
+
 The search compares a [fast plan](optimization.md#planning-without-a-timing-profile),
 direct rotations where feasible, and trees that spend part of the key
 budget on shortcuts. It tries both traversal directions, doubling the

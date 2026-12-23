@@ -126,6 +126,15 @@ class HoistTests(unittest.TestCase):
         )
         self.assertEqual([s.offsets for s in result.plan.stages], [(1, 2), (2, 3)])
 
+    def test_hoisted_tie_keeps_first_layout_from_a_single_pass_iterator(self):
+        layouts = [(0, 1, 3), (0, 1, 3), (0, 1, 2)]
+        result = optimize_hoisted(
+            8, (1, 3), [[(0, 1), (0, 2)]], layouts=map(iter, layouts),
+            queries=8, memory_budget=10**8, threads=1,
+        )
+        self.assertEqual(result.plan.layout, layouts[0])
+        self.assertEqual(result.total, 20)
+
     def test_incomplete_callbacks(self):
         stage = Stage((0,), ())
         for kwargs in (dict(precompute=id), dict(fast_rotate=pow)):

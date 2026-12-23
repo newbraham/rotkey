@@ -64,6 +64,12 @@ initial heuristic and checks that discard groups of candidates. With zero,
 layout bounds alone can settle a decision. The limit does not cap elapsed
 time or the cost of solving one tree.
 
+The initial pass reads all custom layouts, even with `max_candidates=0`.
+It keeps one tuple per distinct layout in input order. The second pass
+recomputes stage offsets as needed. The key budget excludes this storage.
+Use `itertools.islice(layouts, limit)` to bound a large input. The stability
+result then covers only the supplied subset.
+
 On a limit, the plan is provisional even at the supplied prices. The CLI
 exits with status 0 for every returned plan, 1 if the fast planner cannot
 supply a plan within its limits, and 2 for invalid inputs. The budget covers
