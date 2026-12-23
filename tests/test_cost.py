@@ -103,6 +103,14 @@ class CostTests(unittest.TestCase):
         self.assertEqual(result, optimize_cost(8, (1, 4), support,
                                                layouts=[range(4), range(1, 5)], **options))
 
+    def test_row_and_column_scan_each_stride_once(self):
+        edges = [[(0, 2), (2, 0), (0, 2)]]
+        options = dict(profile=profile(), queries=4, memory_budget=10**8)
+        expected = optimize_cost(8, (1, 3), edges, layouts=[range(3), (0, 2, 4)], **options)
+        for shape in [(1, 3), (3, 1)]:
+            with self.subTest(shape=shape):
+                self.assertEqual(optimize_cost(8, shape, map(iter, edges), **options), expected)
+
     def test_custom_layouts_replace_defaults(self):
         support = [[(0, 3), (3, 0)]]
         options = dict(profile=profile(), queries=4, memory_budget=10**8)

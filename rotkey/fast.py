@@ -11,10 +11,7 @@ from math import gcd
 from rotkey._ckks import _estimate_for_keys
 from rotkey._objective import count_vector, rational
 from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
-from rotkey.joint import (
-    JointPlan, Stage, _checked_layouts, _edges, _representative_edges_by_displacement,
-    _shape, _signed,
-)
+from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape, _signed
 
 
 _POPULAR_GENERATORS = 8
@@ -155,7 +152,7 @@ def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, dep
     if queries < 1:
         raise ValueError("queries must be positive")
 
-    edges = _edges(rows * cols, stages)
+    edges = _edges(rows * cols, stages, regular_cols=cols if layouts is None else None)
     candidates = _checked_layouts(slots, rows, cols, layouts)
     first = next(candidates, None)
     if first is None:
@@ -173,9 +170,6 @@ def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, dep
     estimate(0)
     if depth < 2 * len(edges) - 1:
         raise ValueError("depth must be at least twice the stage count minus one")
-
-    if layouts is None:
-        edges = _representative_edges_by_displacement(rows, cols, edges)
 
     def choices():
         for layout in chain((first,), candidates):

@@ -27,6 +27,20 @@ class FastTests(unittest.TestCase):
         self.assertEqual(result.keys, (4,))
         self.assertEqual(result.stages[0].offsets, (4,))
 
+    def test_padding_separates_equal_linear_shifts_across_a_row_boundary(self):
+        edges = [(0, 1), (1, 2), (2, 3), (0, 3), (3, 0)]
+        result = optimize_fast(8, (2, 3), map(iter, [edges]), threads=1,
+                               memory_budget=budget(8, 1))
+        self.assertEqual(result.layout, (0, 1, 2, 4, 5, 6))
+        self.assertEqual(result.stages[0].offsets, (1, 2, 4))
+
+    def test_repeated_shift_still_validates_late_indices(self):
+        for edge, error in [((False, 1), TypeError), ((1, 2.0), TypeError),
+                            ((-1, 0), ValueError), ((2, 3), ValueError)]:
+            with self.subTest(edge=edge), self.assertRaises(error):
+                edges = iter([(0, 1), (1, 2), edge])
+                optimize_fast(8, (1, 3), [edges], memory_budget=10**8)
+
     def test_irregular_layout_and_shared_keys_produce_the_requested_values(self):
         layout = (31, 0, 6, 2, 9, 16)
         stages = [[(0, 1), (2, 0), (3, 4), (5, 5)], [(4, 5), (5, 4), (1, 2)]]
