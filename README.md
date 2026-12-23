@@ -119,6 +119,11 @@ itself on the fourth. See [the cost planner](docs/cost.md) for the Python
 API, memory limits and alternative plans. Calibrate on your target machine
 before using the predicted times.
 
+For 2, 4, 8 or 16 slots, [certify a rotation plan](docs/certified.md) without a
+timing profile. The Python API returns an exact frontier of operation
+counts for the layouts considered and a range of relative prices over
+which the selected plan stays optimal.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh
