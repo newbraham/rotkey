@@ -179,6 +179,49 @@ class CertifiedTests(unittest.TestCase):
         self.assertEqual(_rotation_bound(8, (2, 4), (1, 3), bound="combined"), 3)
         self.assertEqual(_rotation_bound(8, (1,), (-2,), bound="path"), math.inf)
 
+    def test_suffix_prunes_more_without_changing_frontier_or_stability(self):
+        settings = dict(slots=16, shape=(1, 16), stages=[[(0, 5), (0, 12)], [(0, 2)]],
+                        memory_budget=estimate_ckks(plan(16, (1, 2)), depth=3, threads=1).rss_bytes,
+                        layouts=[range(16)], threads=1, depth=3, weights=(4, 2, 1, 3, 1))
+        default = certify(**settings)
+        combined = certify(**settings, bound="combined")
+        suffix = certify(**settings, bound="suffix")
+        self.assertEqual(suffix.radius_squared, Fraction(3, 2))
+        for result in (default, combined):
+            self.assertEqual(suffix.frontier, result.frontier)
+            self.assertEqual(suffix.selected, result.selected)
+            self.assertEqual(suffix.rival, result.rival)
+            self.assertEqual(suffix.radius_squared, result.radius_squared)
+            self.assertGreater(suffix.stats.strengthened_pruned, result.stats.strengthened_pruned)
+            self.assertLess(suffix.stats.solved, result.stats.solved)
+
+    def test_suffix_bound_strengthens_combined_for_disjoint_reverse_balls(self):
+        targets = (0, 4, 12, 12)
+        keys = (1, -1)
+        self.assertEqual(_rotation_bound(16, targets, keys, bound="combined"), 5)
+        self.assertEqual(_rotation_bound(16, targets, keys, bound="suffix"), 8)
+        self.assertEqual(_rotation_bound(16, (3, 9), (1,), bound="suffix"), 9)
+
+    def test_suffix_preserves_frontier_when_reverse_paths_overlap(self):
+        settings = dict(slots=16, shape=(1, 16),
+                        stages=[[(0, 5), (0, 9)], [(0, 1), (0, 3)]],
+                        memory_budget=estimate_ckks(plan(16, (1, 2)), depth=3, threads=1).rss_bytes,
+                        layouts=[range(16)], threads=1, depth=3)
+        combined = certify(**settings, bound="combined")
+        suffix = certify(**settings, bound="suffix")
+        self.assertEqual(suffix.frontier, combined.frontier)
+
+    def test_suffix_preserves_other_bounds_at_their_guards(self):
+        for targets, keys, expected in [
+            ((0, 0), (), 0),
+            ((1, 2), (2,), math.inf),
+            ((3, 3), (1,), 3),
+            ((3, 5), (1, -1), 4),
+            ((2, 4, 6), (1, 3), 5),
+        ]:
+            with self.subTest(targets=targets, keys=keys):
+                self.assertEqual(_rotation_bound(8, targets, keys, bound="suffix"), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
