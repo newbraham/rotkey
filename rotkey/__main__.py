@@ -41,6 +41,12 @@ def _weights(value: str) -> tuple[Fraction, ...]:
         raise argparse.ArgumentTypeError("weight denominator must be nonzero") from error
 
 
+def _factor(value: str) -> Fraction:
+    if "," in value:
+        raise argparse.ArgumentTypeError("use a single price factor such as 2 or 3/2")
+    return _weights(value)[0]
+
+
 def _load_joint_workload(path: Path) -> tuple[tuple[int, int], list, list | None]:
     workload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(workload, dict) or workload.keys() not in (
@@ -210,13 +216,17 @@ def _joint(argv: list[str]) -> None:
     _print_joint(result)
 
 
-def _certify(argv: list[str]) -> None:
-    from rotkey.certified import certify
-
+def _decision(command: str, argv: list[str]) -> None:
+    adaptive = command == "adaptive"
     parser = argparse.ArgumentParser(
-        prog="rotkey certify",
-        description="Certify exact small CKKS rotation plans and weight stability.",
+        prog=f"rotkey {command}",
+        description=("Check price stability under a search limit." if adaptive else
+                     "Certify exact small CKKS rotation plans and weight stability."),
     )
+    if adaptive:
+        parser.add_argument("--factor", type=_factor, required=True, help="price factor of at least 1")
+        parser.add_argument("--max-candidates", type=int, default=256,
+                            help="maximum key sets to examine after the fast plan (default: 256)")
     _options(parser)
     parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
     parser.add_argument(
@@ -234,10 +244,16 @@ def _certify(argv: list[str]) -> None:
     args = parser.parse_args(argv)
     try:
         shape, stages, layouts = _load_joint_workload(args.workload)
-        result = certify(
+        settings = _settings(args)
+        if adaptive:
+            from rotkey.adaptive import optimize_adaptive as solve
+            settings = dict(settings, factor=args.factor, max_candidates=args.max_candidates)
+        else:
+            from rotkey.certified import certify as solve
+        result = solve(
             args.slots, shape, stages, memory_budget=args.memory_budget,
             queries=args.queries, weights=args.weights, layouts=layouts,
-            bound=args.bound, **_settings(args),
+            bound=args.bound, **settings,
         )
     except InfeasibleError as error:
         print(f"{parser.prog}: {error}", file=sys.stderr)
@@ -250,24 +266,37 @@ def _certify(argv: list[str]) -> None:
     except ValueError:
         parser.error("stability radius exceeds Python's decimal conversion limit")
 
+    weights = args.weights if args.weights is not None else (1,) * (1 + 2 * len(stages))
     if args.json:
         output = {
             "selected": asdict(result.selected),
-            "frontier": [asdict(item) for item in result.frontier],
             "rival": None if result.rival is None else asdict(result.rival),
             "radius_squared": radius,
-            "universal": radius is None,
-            "stats": {**asdict(result.stats), "pruned": result.stats.pruned},
-            "weights": [str(weight) for weight in result.weights],
-            "queries": result.queries,
+            "weights": list(map(str, weights)),
+            "queries": args.queries,
             "bound": args.bound,
         }
+        if adaptive:
+            output.update(factor=str(args.factor), max_candidates=args.max_candidates,
+                          stable=result.stable, reason=result.reason, examined=result.examined)
+        else:
+            output.update(frontier=[asdict(item) for item in result.frontier], universal=radius is None,
+                          stats={**asdict(result.stats), "pruned": result.stats.pruned})
         print(json.dumps(output, allow_nan=False))
         return
 
     print(f"Bound: {args.bound}")
-    print(f"Queries: {result.queries}")
-    print("Weights:", ", ".join(map(str, result.weights)))
+    print(f"Queries: {args.queries}")
+    print("Weights:", ", ".join(map(str, weights)))
+    if adaptive:
+        print(f"Factor: {args.factor}")
+        print(f"Decision: {result.reason}")
+        print(f"Key sets examined: {result.examined}")
+        if result.rival is not None:
+            print(f"Stability radius^2: {radius}")
+            print(f"Rival: keys={len(result.rival.keys)}, operations={result.rival.operations}")
+        _print_joint(result.selected)
+        return
     print(f"Frontier: {len(result.frontier)}")
     if radius is None:
         print("Stability radius^2: inf (universal)")
@@ -310,14 +339,14 @@ def main() -> None:
     if sys.argv[1:2] == ["joint"]:
         _joint(sys.argv[2:])
         return
-    if sys.argv[1:2] == ["certify"]:
-        _certify(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in ("certify", "adaptive"):
+        _decision(sys.argv[1], sys.argv[2:])
         return
 
     parser = argparse.ArgumentParser(
         prog="rotkey",
         description="Plan rotation keys for CKKS slot rotations.",
-        epilog="For memory budgets and certificates, see rotkey optimize --help, rotkey joint --help, or rotkey certify --help.",
+        epilog="See rotkey optimize --help, rotkey joint --help, rotkey adaptive --help, or rotkey certify --help.",
     )
     _options(parser)
     parser.add_argument("--radix", "--r", type=int, help="base for decomposing rotations")

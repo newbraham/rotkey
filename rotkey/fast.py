@@ -136,6 +136,15 @@ def optimize_fast(
     once, then rotations and masks per query for each stage, in order. Custom
     layouts replace the default compact and padded layouts.
     """
+    choices, effective, estimate = _prepare(
+        slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
+        ring_dimension, threads,
+    )
+    return _fast_plan(slots, choices, effective, estimate, memory_budget)
+
+
+def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
+             ring_dimension, threads):
     rows, cols = _shape(slots, shape)
     if type(memory_budget) is not int:
         raise TypeError("memory_budget must be an integer number of bytes")
@@ -168,14 +177,22 @@ def optimize_fast(
     if layouts is None:
         edges = _representative_edges_by_displacement(rows, cols, edges)
 
+    def choices():
+        for layout in chain((first,), candidates):
+            groups = tuple(tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
+                           for stage in edges)
+            yield layout, groups
+
+    return choices(), effective, estimate
+
+
+def _fast_plan(slots, choices, effective, estimate, memory_budget):
     def rank(width, calls, masks):
         counts = count_vector(width, calls, masks)
         return sum(w * n for w, n in zip(effective, counts)), counts
 
     best = best_rank = None
-    for layout in chain((first,), candidates):
-        groups = tuple(tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
-                       for stage in edges)
+    for layout, groups in choices:
         masks = tuple(map(len, groups))
         targets = set().union(*groups) - {0}
         minimum = tuple(len(g) - (0 in g) for g in groups)

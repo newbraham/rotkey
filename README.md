@@ -129,6 +129,16 @@ itself on the fourth. See [the cost planner](docs/cost.md) for the Python
 API, memory limits and alternative plans. Calibrate on your target machine
 before using the predicted times.
 
+Use [`rotkey adaptive`](docs/adaptive.md) to check whether a plan stays
+optimal as relative prices change. It returns a plan even if the search
+limit leaves the decision open. In the example below, a factor of 2 allows
+each price to vary independently between half and twice its initial value.
+
+```sh
+rotkey adaptive --slots 8 --threads 1 --memory-budget 48MiB \
+  --workload examples/cost.json --queries 4 --factor 2 --json
+```
+
 For 2, 4, 8 or 16 slots, [certify a rotation plan](docs/certified.md) without a
 timing profile using `rotkey certify` or `rotkey.certified.certify`. Both return
 an exact frontier of operation counts for the layouts considered and a range of
