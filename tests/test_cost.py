@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from dataclasses import FrozenInstanceError, asdict, replace
 
-from rotkey import estimate_ckks, plan
+from rotkey import InfeasibleError, estimate_ckks, plan
 from rotkey.cost import optimize_cost
 from rotkey.joint import JointPlan, Stage
 from rotkey.memory import estimate_memory
@@ -123,7 +123,7 @@ class CostTests(unittest.TestCase):
         self.assertEqual(result, optimize_cost(*args, memory_budget=key_bytes,
                                                intermediate_budget=peak, **options))
         for keys, limit in ((key_bytes - 1, peak), (key_bytes, peak - 1)):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(InfeasibleError):
                 optimize_cost(*args, memory_budget=keys, intermediate_budget=limit, **options)
         identity = optimize_cost(8, (1, 1), [[(0, 0)]], profile=profile(), queries=1,
                                  memory_budget=0)
@@ -146,6 +146,13 @@ class CostTests(unittest.TestCase):
         ):
             with self.subTest(field=field, value=value), self.assertRaises(error):
                 optimize_cost(**{**options, field: value})
+
+        for layouts in ([], iter(())):
+            with self.subTest(layouts=layouts), self.assertRaisesRegex(
+                ValueError, "^provide at least one layout$"
+            ) as caught:
+                optimize_cost(**{**options, "layouts": layouts})
+            self.assertNotIsInstance(caught.exception, InfeasibleError)
 
     def test_stage_costs_can_favor_more_rotations(self):
         args = (8, (1, 8), [[(0, 1)], [(0, 6)]])
@@ -191,6 +198,10 @@ class CostTests(unittest.TestCase):
 
     @patch.dict("os.environ", OMP_THREAD_LIMIT="1")
     def test_respects_profile_thread_limit(self):
-        with self.assertRaisesRegex(ValueError, "threads"):
-            optimize_cost(8, (1, 2), [[(0, 1)]], queries=1, memory_budget=10**8,
-                          profile=replace(profile(), threads=4))
+        for budget_bytes in (10**8, 0):
+            with self.subTest(budget_bytes=budget_bytes), self.assertRaisesRegex(
+                ValueError, "OMP_THREAD_LIMIT"
+            ) as caught:
+                optimize_cost(8, (1, 2), [[(0, 1)]], queries=1, memory_budget=budget_bytes,
+                              profile=replace(profile(), threads=4))
+            self.assertNotIsInstance(caught.exception, InfeasibleError)

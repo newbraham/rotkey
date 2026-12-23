@@ -9,6 +9,7 @@ from math import comb, gcd, inf
 from typing import Literal
 
 from rotkey._ckks import _estimate_for_keys
+from rotkey._search import InfeasibleError
 from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape, _signed
 
 
@@ -257,7 +258,7 @@ def certify(
                     break
 
     if not frontier:
-        raise ValueError("no feasible rotation plan within the memory budget")
+        raise InfeasibleError("no feasible rotation plan within the memory budget")
 
     ordered = sorted(frontier)
     selected = min(ordered, key=lambda counts: sum(w * n for w, n in zip(effective, counts)))

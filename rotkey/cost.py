@@ -2,12 +2,12 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cache
-from itertools import combinations, pairwise
+from itertools import chain, combinations, pairwise
 from math import gcd
 
 from rotkey import PlanningWork, optimize
 from rotkey._ckks import _estimate_for_keys
-from rotkey._search import MAX_STEPS, StepLimitError
+from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 from rotkey.joint import (
     JointPlan, Stage, _checked_layouts, _connect, _edges, _from_paths, _key_sets,
     _long_chains, _shape, _signed,
@@ -189,11 +189,20 @@ def optimize_cost(
     def estimate(n):
         return _estimate_for_keys(slots, n, **settings)
 
+    if estimate(0).threads != profile.threads:
+        raise ValueError(
+            f"effective threads ({estimate(0).threads}) do not match profile threads "
+            f"({profile.threads}); check OMP_THREAD_LIMIT"
+        )
     edges = _edges(rows * cols, stages)
     if len(edges) != len(profile.stages):
         raise ValueError("profile must match the plan's stage count")
     if profile.depth < 2 * len(edges) - 1:
         raise ValueError("insufficient depth for mask products and interstage squares")
+    layout_candidates = _checked_layouts(slots, rows, cols, layouts)
+    first_layout = next(layout_candidates, None)
+    if first_layout is None:
+        raise ValueError("provide at least one layout")
     edge_count = sum(map(len, edges))
     floor = None
     if layouts is None and slots > 8 and max_candidates is None:
@@ -205,7 +214,7 @@ def optimize_cost(
     work = PlanningWork()
     scanned = examined = 0
     compact = tuple(range(rows * cols))
-    for layout in _checked_layouts(slots, rows, cols, layouts):
+    for layout in chain((first_layout,), layout_candidates):
         scanned += 1
         groups = [tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
                   for stage in edges]
@@ -218,7 +227,7 @@ def optimize_cost(
             else:
                 upper = mid
         if targets and not capacity:
-            raise ValueError("memory budget cannot fit a rotation key")
+            raise InfeasibleError("memory budget cannot fit a rotation key")
         seen = set()
         candidates = _candidates(slots, groups, layout == compact, capacity,
                                  dict(settings, memory_budget=memory_budget), work)
@@ -248,7 +257,7 @@ def optimize_cost(
             break
 
     if not frontier:
-        raise ValueError("no plan fits the budgets and planning limits")
+        raise InfeasibleError("no plan fits the budgets and planning limits")
     choices = [frontier[p] for p in sorted(frontier)]
     first = choices[0]
     policy = first.strategy if scanned == 1 and max_candidates == 1 else "joint"
