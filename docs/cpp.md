@@ -1,4 +1,4 @@
-# Read a rotation plan in C++
+# Read and execute a rotation plan in C++
 
 The C++17 reader loads a [v1 rotation plan](plan-json.md) and checks
 whether its rotations match your application. You can run the reader
@@ -29,7 +29,7 @@ Generate a plan for [the four-item example](../examples/cost.json) from
 the repository root. Only this step needs the Python planner.
 
 ```sh
-python -m rotkey joint --hoisted --slots 8 --threads 1 --memory-budget 64MiB \
+python -m rotkey joint --fast --slots 8 --threads 1 --memory-budget 64MiB \
   --queries 8 --workload examples/cost.json --plan-json > plan.json
 ```
 
@@ -75,10 +75,58 @@ The backend can impose smaller limits. The reader holds the document in
 memory and tracks the offsets in each tree. It does not allocate an array
 of length `slots`.
 
+## Execute a stage with OpenFHE
+
+Install OpenFHE 1.6.1 or newer and enable `ROTKEY_WITH_OPENFHE` when you
+configure your application. If CMake cannot find OpenFHE, add its installation
+prefix to `CMAKE_PREFIX_PATH`. The executor links the reader automatically.
+
+```cmake
+set(ROTKEY_WITH_OPENFHE ON)
+add_subdirectory(rotkey/cpp)
+target_link_libraries(my_app PRIVATE rotkey::openfhe)
+```
+
+Use the checked plan above. Generate the rotation keys once on the client.
+Skip key generation if every stage uses only the identity.
+
+```cpp
+#include <rotkey/openfhe.hpp>
+
+const auto indices = rotkey::openfhe::rotation_indices(plan);
+if (!indices.empty())
+    cc->EvalRotateKeyGen(keys.secretKey, indices);
+```
+
+Pack item `i` at `plan.layout[i]` and encrypt the packed values.
+The evaluator uses the input's CKKS context and the rotation keys available
+for that input. It needs no secret key.
+
+```cpp
+const auto outputs = rotkey::openfhe::execute_stage(plan, 0, input);
+const auto sum = cc->EvalAdd(outputs.at(1), outputs.at(3));
+```
+
+For this example, slot 0 of `sum` holds the sum of items 1 and 3.
+Apply your own masks to select the slots you need. For each later stage,
+pass its zero-based index and the ciphertext your application prepared for it.
+
+The result maps each requested offset to a ciphertext. Offset 0 shares the
+input. Treat the ciphertexts as immutable. The executor keeps intermediate
+rotations until the stage returns.
+
+Both calls reject plans with `hoisting: true` or a period outside the
+OpenFHE `uint32_t` range. Rotation indices must fit `int32_t`.
+`execute_stage` requires a packed CKKS ciphertext with exactly `plan.slots`
+encoded slots. It rejects duplicate output offsets and offsets the stage
+cannot produce. These checks raise `std::invalid_argument`. A missing
+stage raises `std::out_of_range`. OpenFHE reports missing rotation keys.
+
 ## Run the tests
 
 The interoperability test exports plans with Python 3.10 or newer and
 loads them in C++.
+Add `-DROTKEY_WITH_OPENFHE=ON` to test encrypted rotations and decryption.
 
 ```sh
 cmake -S cpp -B build -DBUILD_TESTING=ON

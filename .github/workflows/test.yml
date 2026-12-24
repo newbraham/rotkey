@@ -40,3 +40,47 @@ jobs:
       - run: cmake -S cpp -B build -DROTKEY_FETCH_JSON=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
+
+  cpp-openfhe:
+    name: C++ plan reader with OpenFHE
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OPENFHE_REV: b59e1f291965f14fbee5172cd83a20f5b856204f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: openfhe
+        with:
+          path: ${{ runner.temp }}/openfhe
+          key: openfhe-ubuntu-24.04-${{ runner.arch }}-v1-${{ env.OPENFHE_REV }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.openfhe.outputs.cache-hit != 'true'
+        with:
+          repository: openfheorg/openfhe-development
+          ref: ${{ env.OPENFHE_REV }}
+          path: openfhe-src
+          persist-credentials: false
+      - name: Build and install OpenFHE
+        if: steps.openfhe.outputs.cache-hit != 'true'
+        run: |
+          git -C openfhe-src submodule update --init --depth 1 -- third-party/cereal
+          cmake -S openfhe-src -B openfhe-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/openfhe" \
+            -DGIT_SUBMOD_AUTO=OFF \
+            -DBUILD_UNITTESTS=OFF \
+            -DBUILD_EXAMPLES=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_NUMA_INTERLEAVE=OFF
+          cmake --build openfhe-build --parallel 2
+          cmake --install openfhe-build
+      - run: >-
+          cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release
+          -DROTKEY_FETCH_JSON=ON -DROTKEY_WITH_OPENFHE=ON -DBUILD_TESTING=ON
+          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/openfhe"
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure --no-tests=error -E '^openfhe$'
+      - run: ctest --test-dir build --output-on-failure --no-tests=error -R '^openfhe$'
