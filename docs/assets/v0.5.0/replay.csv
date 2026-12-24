@@ -1,0 +1,33 @@
+app,budget,block,order,winner,plans,parts,full_parts,planning_ms,best_ms,full_ms,selective_ms
+field,wide,0,hoisted fast joint,hoisted,3,27,27,74.089646,327.45157,1130.607077,1130.607077
+field,wide,1,hoisted fast joint,hoisted,3,27,27,73.894647,329.755609,1140.163084,1140.163084
+field,wide,2,hoisted fast joint,hoisted,3,27,27,74.222668,328.307849,1138.704848,1138.704848
+field,wide,3,hoisted fast joint,hoisted,3,26,27,74.792818,325.199525,1139.820663,1095.515347
+field,wide,4,hoisted fast joint,hoisted,3,26,27,74.257419,326.84245,1130.348744,1088.111886
+field,wide,5,hoisted fast joint,hoisted,3,25,27,74.339019,329.084946,1153.668745,1065.835987
+field,wide,6,hoisted fast joint,hoisted,3,26,27,75.035514,328.568569,1141.630662,1098.486101
+field,wide,7,hoisted fast joint,hoisted,3,26,27,74.412865,327.876925,1143.152034,1098.670371
+field,tight,0,hoisted fast joint,hoisted,3,23,27,168.798739,356.582904,1642.589223,1281.15415
+field,tight,1,hoisted fast joint,fast,3,23,27,169.441465,362.535312,1644.041201,1296.836625
+field,tight,2,hoisted fast joint,hoisted,3,23,27,169.698558,358.933189,1634.180176,1290.804213
+field,tight,3,hoisted fast joint,hoisted,3,23,27,168.115414,362.715171,1667.050955,1309.728774
+field,tight,4,hoisted fast joint,hoisted,3,22,27,171.452328,367.369301,1756.773657,1327.707418
+field,tight,5,hoisted fast joint,hoisted,3,23,27,169.798099,364.544577,1635.778989,1289.672827
+field,tight,6,hoisted fast joint,fast,3,23,27,173.330971,366.506965,1690.814675,1320.369729
+field,tight,7,hoisted fast joint,fast,3,23,27,169.566919,362.527032,1701.928814,1331.881742
+turbine,wide,0,hoisted fast direct joint cost,hoisted,5,42,45,114.125019,1585.865163,8955.093237,8309.010446
+turbine,wide,1,hoisted fast direct joint cost,hoisted,5,42,45,115.616095,1604.929424,9036.579286,8410.915064
+turbine,wide,2,hoisted fast direct joint cost,hoisted,5,42,45,115.769411,1585.848327,9037.85845,8409.705315
+turbine,wide,3,hoisted fast direct joint cost,direct,5,43,45,113.92964,1615.17176,9058.937656,8639.090364
+turbine,wide,4,hoisted fast direct joint cost,hoisted,5,42,45,113.560428,1599.783528,8963.966689,8334.30274
+turbine,wide,5,hoisted fast direct joint cost,hoisted,5,42,45,116.75423,1590.312912,9040.1939,8410.036743
+turbine,wide,6,hoisted fast direct joint cost,hoisted,5,42,45,115.291576,1627.31807,9041.050442,8407.176801
+turbine,wide,7,hoisted fast direct joint cost,hoisted,5,42,45,114.833975,1585.110709,9039.046597,8404.319437
+turbine,tight,0,hoisted fast joint cost,hoisted,4,36,36,119.970785,1666.364695,7364.63504,7364.63504
+turbine,tight,1,hoisted fast joint cost,hoisted,4,35,36,118.928451,1637.736321,7284.95993,7078.285596
+turbine,tight,2,hoisted fast joint cost,hoisted,4,35,36,118.924016,1639.136534,7321.892356,7102.693794
+turbine,tight,3,hoisted fast joint cost,hoisted,4,34,36,120.617979,1637.815966,7381.029506,6962.499435
+turbine,tight,4,hoisted fast joint cost,hoisted,4,34,36,119.030765,1650.853108,7370.831713,6952.784623
+turbine,tight,5,hoisted fast joint cost,hoisted,4,35,36,119.003754,1644.388819,7318.897664,7112.010786
+turbine,tight,6,hoisted fast joint cost,hoisted,4,36,36,119.242584,1674.332608,7422.040191,7422.040191
+turbine,tight,7,hoisted fast joint cost,hoisted,4,35,36,119.666065,1675.727309,7422.259472,7211.858048

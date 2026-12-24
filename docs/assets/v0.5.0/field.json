@@ -1,0 +1,35 @@
+{
+  "profile": {
+    "environment": "four threads / Python 3.13.5 / OpenFHE 1.6.1.1.24.4 / circuit",
+    "slots": 8192,
+    "depth": 2,
+    "scale_bits": 50,
+    "threads": 4,
+    "ring_dimension": 16384,
+    "setup_base_ms": 13.22651,
+    "key_ms": 3.9973075,
+    "mask_ms": 1.0180246,
+    "mask_edge_ms": 0.00010271158079117064,
+    "query_base_ms": 12.300874,
+    "stages": [
+      {
+        "rotation_ms": 2.202273860215054,
+        "mask_product_ms": 0.9687277066666666,
+        "addition_ms": 0.03836111111111111
+      }
+    ],
+    "prefix": {
+      "fixed_ms": 0.0,
+      "edge_ms": 9.847504986299773e-05,
+      "layout_ms": 0,
+      "layout_edge_ms": 0
+    },
+    "joint": {
+      "fixed_ms": 0.1351254456023685,
+      "edge_ms": 0.00011511243383495454,
+      "layout_ms": 0.19625382895811017,
+      "layout_edge_ms": 8.32335523571863e-05
+    }
+  },
+  "elapsed_ns": 6139711222
+}

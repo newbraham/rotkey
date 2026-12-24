@@ -153,6 +153,10 @@ timing profile using `rotkey certify` or `rotkey.certified.certify`. Both return
 an exact frontier of operation counts for the layouts considered and a range of
 relative prices over which the selected plan stays optimal.
 
+[Compare the planners on two OpenFHE applications](docs/validation-v0.5.md).
+The measurements include time to the first result, eight-query session
+time, serialized key size and peak process memory under two key budgets.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh
