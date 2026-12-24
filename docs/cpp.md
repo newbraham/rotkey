@@ -112,11 +112,24 @@ Apply your own masks to select the slots you need. For each later stage,
 pass its zero-based index and the ciphertext your application prepared for it.
 
 The result maps each requested offset to a ciphertext. Offset 0 shares the
-input. Treat the ciphertexts as immutable. The executor keeps intermediate
-rotations until the stage returns.
+input. Treat the ciphertexts as immutable. After the last rotation of a
+parent, the executor releases its reference to that parent unless the
+caller requested it as an output.
 
-Both calls reject plans with `hoisting: true` or a period outside the
-OpenFHE `uint32_t` range. Rotation indices must fit `int32_t`.
+To share a decomposition, replace `--fast` with [`--hoisted`](hoisting.md)
+in the export command above. The C++ calls stay the same. In this example,
+offsets 1 and 3 both come from the input. The executor calls
+`EvalFastRotationPrecompute` once and `EvalFastRotation` twice.
+
+This rule applies to every parent with multiple children, even when their
+rotations are interleaved. The executor releases the decomposition after
+the last child and never reuses it across calls. A parent with one child
+uses `EvalRotate`, as do all rotations when `hoisting` is false.
+Relinearize products before rotating them. The fast path throws
+`std::invalid_argument` if the parent has more or fewer than two components.
+
+Both calls require the period to fit the OpenFHE `uint32_t` range.
+Rotation indices must fit `int32_t`.
 `execute_stage` requires a packed CKKS ciphertext with exactly `plan.slots`
 encoded slots. It rejects duplicate output offsets and offsets the stage
 cannot produce. These checks raise `std::invalid_argument`. A missing
