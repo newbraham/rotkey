@@ -105,6 +105,8 @@ rotation-key budget stays separate.
 To export the selected rotations, replace `--json` with
 [`--plan-json`](docs/plan-json.md). The same versioned format works with
 `joint`, `adaptive`, and `certify`. Keep `--json` for the full report.
+The [C++17 reader](docs/cpp.md) checks the exported plan against your
+input pairs before you generate rotation keys.
 
 ## Choose a plan for repeated queries
 
