@@ -86,11 +86,24 @@ void test_stages() {
     rejects<std::out_of_range>([&] { execute_stage(plan, 2, input); });
 
     const auto hoisted = rotkey::parse_plan(R"({
-        "format":"rotkey.plan","version":1,"slots":8,"layout":[0,1,2],
-        "keys":[1,2],"hoisting":true,"stages":[{"offsets":[1,2],"steps":[[1,0,1],[2,0,2]]}]
+        "format":"rotkey.plan","version":1,"slots":8,"layout":[0,1,2,4,6],
+        "keys":[-1,2],"hoisting":true,"stages":[
+            {"offsets":[0,1,2,4,6],"steps":[[7,0,-1],[6,7,-1],[2,0,2],[1,7,2],[4,2,2]]}
+        ]
     })");
-    rejects<std::invalid_argument>([&] { rotation_indices(hoisted); });
-    rejects<std::invalid_argument>([&] { execute_stage(hoisted, 0, input); });
+    rotkey::check_workload(hoisted, {8, 5, {{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}}}});
+    require(rotation_indices(hoisted) == indices);
+    const auto outputs = execute_stage(hoisted, 0, input);
+    require(outputs.size() == 5 && outputs.at(0) == input);
+    for (auto offset : hoisted.stages.front().offsets)
+        check(outputs.at(offset), offset);
+
+    const auto repeated = execute_stage(hoisted, 0, outputs.at(2));
+    for (auto offset : hoisted.stages.front().offsets)
+        check(repeated.at(offset), offset + 2);
+
+    const auto product = cc->EvalMultNoRelin(input, input);
+    rejects<std::invalid_argument>([&] { execute_stage(hoisted, 0, product); });
 
     const auto large = rotkey::parse_plan(R"({
         "format":"rotkey.plan","version":1,"slots":4294967296,"layout":[0],
