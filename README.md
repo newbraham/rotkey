@@ -102,6 +102,10 @@ Use [`estimate_memory(joint)`](docs/memory.md) to estimate the peak
 coefficient storage of live ciphertexts in that evaluator. The
 rotation-key budget stays separate.
 
+To export the selected rotations, replace `--json` with
+[`--plan-json`](docs/plan-json.md). The same versioned format works with
+`joint`, `adaptive`, and `certify`. Keep `--json` for the full report.
+
 ## Choose a plan for repeated queries
 
 Use [`rotkey joint --fast`](docs/optimization.md#planning-without-a-timing-profile)
