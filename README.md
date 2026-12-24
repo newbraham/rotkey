@@ -144,6 +144,10 @@ rotkey adaptive --slots 8 --threads 1 --memory-budget 48MiB \
   --workload examples/cost.json --queries 4 --factor 2 --json
 ```
 
+When you have several feasible plans, [calibrate them selectively](docs/calibration.md)
+with `rotkey.calibration.calibrate`. It stops measuring a plan once its
+partial time reaches the best complete time seen so far.
+
 For 2, 4, 8 or 16 slots, [certify a rotation plan](docs/certified.md) without a
 timing profile using `rotkey certify` or `rotkey.certified.certify`. Both return
 an exact frontier of operation counts for the layouts considered and a range of
