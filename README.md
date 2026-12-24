@@ -1,5 +1,7 @@
 # rotkey
 
+[![DOI: 10.5281/zenodo.25599335](https://zenodo.org/badge/DOI/10.5281/zenodo.25599335.svg)](https://doi.org/10.5281/zenodo.25599335)
+
 Plan CKKS slot rotations before generating evaluation keys. Give rotkey a
 list of shifts and compare the number of distinct keys with the number of
 rotation calls. It works offline with Python 3.10 or newer.
@@ -397,9 +399,12 @@ To replay a failure, download and extract the `fuzz-failures` artifact and run
 
 ## Citation
 
-Select **Cite this repository** on GitHub to copy a citation from
-[CITATION.cff](CITATION.cff). Add the DOI for the version you used. If it
-has no DOI, include the version number and a link to its
+Select **Cite this repository** on GitHub to copy the citation from
+[CITATION.cff](CITATION.cff). The [project DOI](https://doi.org/10.5281/zenodo.25599335)
+covers all versions of rotkey.
+
+To cite the version you used, replace the project DOI with that version's
+DOI. If it has no DOI, give the version number and link to its
 [GitHub release](https://github.com/newbraham/rotkey/releases).
 
 ## License
