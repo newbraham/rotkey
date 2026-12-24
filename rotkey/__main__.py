@@ -9,16 +9,19 @@ from pathlib import Path
 
 from rotkey import InfeasibleError, Optimization, calibrate_openfhe, estimate_ckks, optimize, plan
 from rotkey._search import MAX_STEPS
-from rotkey.joint import optimize_joint
+from rotkey.joint import JointPlan, optimize_joint
 
 
-def _options(parser: argparse.ArgumentParser) -> None:
+def _options(parser: argparse.ArgumentParser, *, joint: bool = False) -> None:
     parser.add_argument("--slots", "--s", required=True, type=int, help="number of slots")
     parser.add_argument("--depth", type=int, help="CKKS multiplicative depth (default: 2)")
     parser.add_argument("--scale-bits", type=int, help="CKKS scaling modulus size (default: 50)")
     parser.add_argument("--ring-dimension", type=int, help="CKKS ring dimension (default: automatic)")
     parser.add_argument("--threads", type=int, help="OpenMP threads for the memory estimate")
-    parser.add_argument("--json", action="store_true", help="emit the result as JSON")
+    output = parser.add_mutually_exclusive_group() if joint else parser
+    output.add_argument("--json", action="store_true", help="emit the result as JSON")
+    if joint:
+        output.add_argument("--plan-json", action="store_true", help="emit only the selected plan as JSON")
 
 
 def _budget(value: str) -> int:
@@ -126,6 +129,18 @@ def _print_optimization(result: Optimization, as_json: bool) -> None:
         print(f"Budget shortfall: {result.shortfall_bytes} bytes")
 
 
+def _print_plan_json(plan: JointPlan, *, hoisting: bool = False) -> None:
+    print(json.dumps({
+        "format": "rotkey.plan",
+        "version": 1,
+        "hoisting": hoisting,
+        "slots": plan.slots,
+        "layout": plan.layout,
+        "keys": plan.keys,
+        "stages": [{"offsets": stage.offsets, "steps": stage.steps} for stage in plan.stages],
+    }))
+
+
 def _cost_plan(args, shape, stages, layouts):
     from rotkey.cost import optimize_cost
     from rotkey.timing import TimeProfile
@@ -143,6 +158,9 @@ def _cost_plan(args, shape, stages, layouts):
         layouts=layouts, max_candidates=args.max_candidates,
     )
     selected = result.selected
+    if args.plan_json:
+        _print_plan_json(selected.plan)
+        return
     try:
         total = selected.time.total_ms(args.queries)
         average = selected.time.average_ms(args.queries)
@@ -175,6 +193,9 @@ def _hoisted_plan(args, shape, stages, layouts):
         args.slots, shape, stages, layouts=layouts, memory_budget=args.memory_budget,
         queries=queries, prices=prices, **_settings(args),
     )
+    if args.plan_json:
+        _print_plan_json(choice.plan, hoisting=True)
+        return
     if args.json:
         print(json.dumps(dict(plan=asdict(choice.plan), queries=queries, setup=str(choice.setup),
                               query=str(choice.query), total=str(choice.total)), allow_nan=False))
@@ -190,7 +211,7 @@ def _joint(argv: list[str]) -> None:
         prog="rotkey joint",
         description="Choose a packing layout and shared rotation keys under an estimated RSS budget.",
     )
-    _options(parser)
+    _options(parser, joint=True)
     parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
     parser.add_argument(
         "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
@@ -237,6 +258,9 @@ def _joint(argv: list[str]) -> None:
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
 
+    if args.plan_json:
+        _print_plan_json(result)
+        return
     if args.json:
         print(json.dumps(asdict(result)))
         return
@@ -255,7 +279,7 @@ def _decision(command: str, argv: list[str]) -> None:
         parser.add_argument("--factor", type=_factor, required=True, help="price factor of at least 1")
         parser.add_argument("--max-candidates", type=int, default=256,
                             help="maximum key sets to examine after the fast plan (default: 256)")
-    _options(parser)
+    _options(parser, joint=True)
     parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
     parser.add_argument(
         "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
@@ -288,6 +312,10 @@ def _decision(command: str, argv: list[str]) -> None:
         raise SystemExit(1) from None
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
+
+    if args.plan_json:
+        _print_plan_json(result.selected)
+        return
 
     try:
         radius = None if result.rival is None else str(result.radius_squared)

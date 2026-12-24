@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rotkey rotation plan v1",
+  "type": "object",
+  "required": ["format", "version", "slots", "layout", "keys", "hoisting", "stages"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "rotkey.plan"},
+    "version": {"const": 1},
+    "slots": {"type": "integer", "minimum": 2, "multipleOf": 2},
+    "layout": {"$ref": "#/$defs/indices"},
+    "keys": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/key"}},
+    "hoisting": {"type": "boolean"},
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["offsets", "steps"],
+        "additionalProperties": false,
+        "properties": {
+          "offsets": {"$ref": "#/$defs/indices"},
+          "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "index": {"type": "integer", "minimum": 0},
+    "indices": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/index"}
+    },
+    "key": {"type": "integer", "not": {"const": 0}},
+    "step": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        {"type": "integer", "minimum": 1},
+        {"$ref": "#/$defs/index"},
+        {"$ref": "#/$defs/key"}
+      ]
+    }
+  }
+}
