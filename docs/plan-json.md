@@ -45,6 +45,8 @@ between stages. The exporter writes rotation indices without any key material.
 
 ## Reader checks
 
+The [C++17 reader](cpp.md) implements these checks.
+
 Check the [JSON Schema](plan-v1.schema.json) and the rules below before
 generating keys. Reject unknown formats, versions, and fields. Version 1
 requires every field shown above. Object member order has no meaning.
