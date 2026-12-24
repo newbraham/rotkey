@@ -1,0 +1,64 @@
+\documentclass[border=5mm]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.18}
+\definecolor{wide}{HTML}{8796A6}
+\definecolor{tight}{HTML}{00877F}
+\definecolor{ink}{HTML}{253747}
+\definecolor{muted}{HTML}{526579}
+\definecolor{grid}{HTML}{DFE5EA}
+\begin{document}
+\begin{minipage}{18cm}
+\sffamily\color{ink}
+
+{\Large\bfseries Eight-query session time (saved plan)}\par\smallskip
+{\small\color{muted} Median wall time over eight paired blocks in fresh processes on four OpenMP threads (OpenFHE 1.6.1).\par}
+\medskip\small
+\textcolor{wide}{\rule{3mm}{2mm}}\, Wide key budget\qquad\textcolor{tight}{\rule{3mm}{2mm}}\, Tight key budget\par\medskip
+\begin{center}
+\begin{tikzpicture}
+\begin{groupplot}[
+group style={group size=2 by 1,horizontal sep=10mm,yticklabels at=edge left},
+width=6.6cm,height=6.6cm,scale only axis,
+xmin=0,ymin=-0.5,ymax=4.5,y dir=reverse,ytick={0,1,2,3,4},
+yticklabels={Manual C++,rotkey Py (hoisted),rotkey C++ (hoisted),rotkey Py (fast),rotkey C++ (fast)},
+axis x line*=bottom,axis y line*=left,axis line style={draw=muted!70},
+xmajorgrids,ymajorgrids=false,grid style={draw=grid},tick align=outside,ytick style={draw=none},
+xticklabel style={font=\small,/pgf/number format/fixed,/pgf/number format/precision=3},
+yticklabel style={font=\small},title style={font=\bfseries},
+xlabel style={font=\small},scaled x ticks=false,clip=false,
+xlabel={Session time (s)}]
+\nextgroupplot[title={Lunar LoG 5x5 (8,192 slots)},xmax=0.96375]
+\addplot[xbar,bar width=7.5pt,bar shift=0pt,draw=none,fill=wide] coordinates {(0.558009735,-0.17) (0.674324989,0.83) (0.574576586,1.83) (0.750381051,2.83) (0.652140128,3.83)};
+\addplot[xbar,bar width=7.5pt,bar shift=0pt,draw=none,fill=tight] coordinates {(0.5885371605,0.17) (0.7287273065,1.17) (0.635721942,2.17) (0.7529298715,3.17) (0.6670654125,4.17)};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.558009735,-0.17) {0.56};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.674324989,0.83) {0.67};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.574576586,1.83) {0.57};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.750381051,2.83) {0.75};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.652140128,3.83) {0.65};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.5885371605,0.17) {0.59};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.7287273065,1.17) {0.73};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.635721942,2.17) {0.64};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.7529298715,3.17) {0.75};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:0.6670654125,4.17) {0.67};
+\nextgroupplot[title={Appliances Energy 2-stage (16,384 slots)},xmax=4.51155]
+\addplot[xbar,bar width=7.5pt,bar shift=0pt,draw=none,fill=wide] coordinates {(3.12974714,-0.17) (2.966054968,0.83) (2.5689249715,1.83) (3.5246474535,2.83) (3.1367673,3.83)};
+\addplot[xbar,bar width=7.5pt,bar shift=0pt,draw=none,fill=tight] coordinates {(3.499190994,0.17) (2.995350576,1.17) (2.668060115,2.17) (3.509259824,3.17) (3.159265873,4.17)};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:3.12974714,-0.17) {3.13};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:2.966054968,0.83) {2.97};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:2.5689249715,1.83) {2.57};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:3.5246474535,2.83) {3.52};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:3.1367673,3.83) {3.14};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:3.499190994,0.17) {3.5};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:2.995350576,1.17) {3};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:2.668060115,2.17) {2.67};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:3.509259824,3.17) {3.51};
+\node[anchor=west,font=\scriptsize,text=ink] at (axis cs:3.159265873,4.17) {3.16};
+\end{groupplot}
+\end{tikzpicture}
+\end{center}
+{\footnotesize\color{muted} Saved-plan sessions read a pre-exported rotkey.plan v1 file without starting Python in C++. Horizontal scales differ by application.\par}
+\end{minipage}
+\end{document}

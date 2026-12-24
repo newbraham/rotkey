@@ -1,0 +1,17 @@
+host: brucutuvii
+date_utc: 2026-12-24T22:04:52Z
+kernel: Linux 6.12.122+deb13-cloud-amd64 x86_64 GNU/Linux
+debian: 13.8
+cpu: AMD Ryzen Threadripper PRO 7955WX 16-Cores
+logical_cpus: 32
+pinned_cpus: 18,22,24,28
+omp_num_threads: 4
+openblas_num_threads: 1
+omp_thread_limit: 4
+g++: g++ (Debian 14.2.0-19) 14.2.0
+cmake: cmake version 3.31.6
+openfhe_cpp: 1.6.1
+python: Python 3.13.5, NumPy 2.5.5, openfhe-python 1.6.1.0
+load_before:  19:04:52 up  8:22,  4 users,  load average: 5.85, 5.85, 3.46
+load_after:  19:10:16 up  8:28,  4 users,  load average: 4.27, 4.92, 3.78
+rotkey_base_commit: 33d55d79660b2a5972b9211aa387412c002760ae
