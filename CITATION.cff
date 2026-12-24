@@ -1,12 +1,13 @@
 cff-version: 1.2.0
 type: software
 title: rotkey
+doi: 10.5281/zenodo.25599335
 message: >-
-  Please cite the version of rotkey you used. Include its version-specific
-  DOI if available. Otherwise, link to the corresponding GitHub release.
+  Use the project DOI to cite rotkey as a whole. For a specific version,
+  use its own DOI or link to its GitHub release.
 authors:
-  - given-names: Gabriel
-    family-names: Oka Duarte
+  - given-names: Gabriel Oka
+    family-names: Duarte
     orcid: https://orcid.org/0009-0006-0622-8286
 abstract: >-
   rotkey plans CKKS slot rotations before key generation. It compares the
