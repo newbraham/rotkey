@@ -55,6 +55,11 @@ void test_stages() {
     const auto unchanged = execute_stage(identity, 0, input);
     require(unchanged.size() == 1 && unchanged.at(0) == input);
 
+    const rotkey::Plan missing{8, {0, 1}, {}, false, {{{0, 1}, {}}}};
+    const rotkey::Plan duplicate{8, {0}, {}, false, {{{0, 0}, {}}}};
+    rejects<std::invalid_argument>([&] { execute_stage(missing, 0, input); });
+    rejects<std::invalid_argument>([&] { execute_stage(duplicate, 0, input); });
+
     const auto indices = rotation_indices(plan);
     require(indices == std::vector<std::int32_t>{-1, 2});
     cc->EvalRotateKeyGen(keys.secretKey, indices);

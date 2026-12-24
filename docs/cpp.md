@@ -118,8 +118,9 @@ rotations until the stage returns.
 Both calls reject plans with `hoisting: true` or a period outside the
 OpenFHE `uint32_t` range. Rotation indices must fit `int32_t`.
 `execute_stage` requires a packed CKKS ciphertext with exactly `plan.slots`
-encoded slots. These checks raise `std::invalid_argument`. A missing stage
-raises `std::out_of_range`. OpenFHE reports missing rotation keys.
+encoded slots. It rejects duplicate output offsets and offsets the stage
+cannot produce. These checks raise `std::invalid_argument`. A missing
+stage raises `std::out_of_range`. OpenFHE reports missing rotation keys.
 
 ## Run the tests
 

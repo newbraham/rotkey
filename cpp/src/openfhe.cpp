@@ -2,6 +2,8 @@
 
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace rotkey::openfhe {
 namespace {
@@ -51,8 +53,12 @@ std::map<std::uint64_t, Ciphertext> execute_stage(const Plan& plan, std::size_t 
     }
 
     std::map<std::uint64_t, Ciphertext> outputs;
-    for (auto offset : stage.offsets)
-        outputs.insert(values.extract(offset));
+    for (auto offset : stage.offsets) {
+        auto node = values.extract(offset);
+        if (!node)
+            throw std::invalid_argument("missing or duplicate output offset " + std::to_string(offset));
+        outputs.insert(std::move(node));
+    }
     return outputs;
 }
 
