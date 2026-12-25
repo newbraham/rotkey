@@ -12,7 +12,7 @@ paired blocks (`160` fresh processes, `1,280` encrypted queries total).
 | [sessions.jsonl](sessions.jsonl) | All 160 raw session records (nanosecond phase timers, per-query errors, peak KiB, key bytes) |
 | [environment.txt](environment.txt) | Host, kernel, compiler, OpenFHE, Python, pinned CPUs, load, and base commit |
 | [measurements.sha256](measurements.sha256) | SHA-256 digests of the raw data, tables, and environment record |
-| [execution.tex](execution.tex), [memory.tex](memory.tex) | Editable LaTeX PGFPlots sources for [plots.pdf](plots.pdf), [execution.png](execution.png), and [memory.png](memory.png) |
+| [plots.pdf](plots.pdf), [execution.png](execution.png), [memory.png](memory.png) | Vector PDF and PNG plots generated from `summary.csv` by `reproduce/plots.py` (which also leaves editable `.tex` files) |
 
 The data files contain no ciphertexts or key material.
 
