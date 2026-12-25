@@ -168,6 +168,10 @@ relative prices over which the selected plan stays optimal.
 The measurements include time to the first result, eight-query session
 time, serialized key size and peak process memory under two key budgets.
 
+[Compare manual C++, Python, and native C++ execution on two additional OpenFHE applications](docs/validation-v0.6.md).
+The experiment separates executing the same `rotkey.plan` v1 schedule in C++
+versus Python from automatic plan selection inside C++, including regressions.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh
