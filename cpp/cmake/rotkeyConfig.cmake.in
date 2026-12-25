@@ -1,0 +1,34 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+if(@ROTKEY_WITH_OPENFHE@)
+    find_dependency(OpenFHE 1.6.1 CONFIG)
+    if(OpenFHE_OPENMP)
+        find_dependency(OpenMP COMPONENTS CXX)
+    endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/rotkeyTargets.cmake")
+
+if(@ROTKEY_WITH_OPENFHE@ AND TARGET rotkey::openfhe)
+    set(_rotkey_openfhe_includes "")
+    foreach(_rotkey_dir IN ITEMS
+        "${OpenFHE_INCLUDE}"
+        "${OpenFHE_INCLUDE}/third-party/include"
+        "${OpenFHE_INCLUDE}/core"
+        "${OpenFHE_INCLUDE}/pke"
+        "${OpenFHE_INCLUDE}/binfhe")
+        if(EXISTS "${_rotkey_dir}")
+            list(APPEND _rotkey_openfhe_includes "${_rotkey_dir}")
+        endif()
+    endforeach()
+    target_include_directories(rotkey::openfhe SYSTEM INTERFACE ${_rotkey_openfhe_includes})
+    unset(_rotkey_openfhe_includes)
+    unset(_rotkey_dir)
+    if(OpenFHE_LIBDIR)
+        target_link_directories(rotkey::openfhe INTERFACE "${OpenFHE_LIBDIR}")
+    endif()
+endif()
+
+check_required_components(rotkey)
