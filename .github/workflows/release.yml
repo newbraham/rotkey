@@ -216,6 +216,10 @@ jobs:
               echo "Expected a title on the first line of the $TAG release notes" >&2
               exit 1
             fi
+            if ! awk '/^```/{f=!f; next} f{next} /^$/ || /^#/ || /^[-*] / || /^!\[/{p=0; next} {if (++p > 1) exit 1}' release-notes.md; then
+              echo "Hard-wrapped prose paragraph in the $TAG release notes (GitHub Releases renders single newlines as line breaks)" >&2
+              exit 1
+            fi
             title=${heading#"# "}
             body=$(sed '1d;2{/^$/d;}' release-notes.md)
             plots="https://raw.githubusercontent.com/$repo/@COMMIT@/docs/assets/$TAG"
