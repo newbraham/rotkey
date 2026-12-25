@@ -40,6 +40,33 @@ jobs:
       - run: cmake -S cpp -B build -DROTKEY_FETCH_JSON=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
+      - run: cmake --install build --prefix "$RUNNER_TEMP/rotkey-install"
+      - name: Verify installed rotkey::plan package
+        run: |
+          mkdir -p "$RUNNER_TEMP/consumer"
+          cat <<'EOF' > "$RUNNER_TEMP/consumer/CMakeLists.txt"
+          cmake_minimum_required(VERSION 3.24)
+          project(rotkey_consumer LANGUAGES CXX)
+          find_package(rotkey CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE rotkey::plan)
+          EOF
+          cat <<'EOF' > "$RUNNER_TEMP/consumer/main.cpp"
+          #include <rotkey/plan.hpp>
+          #include <stdexcept>
+          int main() {
+              const auto plan = rotkey::parse_plan(R"({"format":"rotkey.plan","version":1,"slots":4,"layout":[0,2],"keys":[2],"hoisting":false,"stages":[{"offsets":[2],"steps":[[2,0,2]]}]})");
+              const auto packed = rotkey::pack(plan, {1.5, -2.5});
+              const auto unpacked = rotkey::unpack(plan, packed);
+              if (unpacked.size() != 2 || unpacked[0] != 1.5 || unpacked[1] != -2.5)
+                  throw std::runtime_error("pack/unpack mismatch");
+          }
+          EOF
+          cmake -S "$RUNNER_TEMP/consumer" -B "$RUNNER_TEMP/consumer-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/rotkey-install"
+          cmake --build "$RUNNER_TEMP/consumer-build"
+          "$RUNNER_TEMP/consumer-build/consumer"
 
   cpp-openfhe:
     name: C++ plan reader with OpenFHE
@@ -84,3 +111,13 @@ jobs:
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --no-tests=error -E '^openfhe$'
       - run: ctest --test-dir build --output-on-failure --no-tests=error -R '^openfhe$'
+      - run: cmake --install build --prefix "$RUNNER_TEMP/rotkey-install"
+      - name: Build and run installed linear_stage example
+        env:
+          OMP_NUM_THREADS: "1"
+        run: |
+          cmake -S cpp/examples/linear_stage -B "$RUNNER_TEMP/linear-stage-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/rotkey-install;$RUNNER_TEMP/openfhe"
+          cmake --build "$RUNNER_TEMP/linear-stage-build" --parallel 2
+          "$RUNNER_TEMP/linear-stage-build/linear_stage" cpp/examples/linear_stage/plan.json

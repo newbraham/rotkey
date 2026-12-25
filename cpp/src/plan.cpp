@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <fstream>
 #include <initializer_list>
 #include <map>
@@ -120,6 +121,20 @@ Stage read_stage(const Json& value, uint64_t slots, std::map<int64_t, bool>& key
     return stage;
 }
 
+std::size_t validated_slot_count(const Plan& plan) {
+    if (plan.slots < 2 || (plan.slots & (plan.slots - 1)))
+        throw invalid_argument("slots must be a power of two of at least 2");
+    if (plan.slots > std::vector<double>().max_size())
+        throw invalid_argument("slots exceeds the maximum slot vector length");
+    if (plan.layout.empty())
+        throw invalid_argument("plan layout must be nonempty");
+    std::set<uint64_t> seen;
+    for (auto slot : plan.layout)
+        if (slot >= plan.slots || !seen.insert(slot).second)
+            throw invalid_argument("plan layout must use distinct slots below slots");
+    return static_cast<std::size_t>(plan.slots);
+}
+
 }
 
 Plan parse_plan(std::string_view json) {
@@ -210,6 +225,62 @@ void check_workload(const Plan& plan, const Workload& workload) {
         if (required != std::set<uint64_t>(offsets.begin(), offsets.end()))
             throw invalid_argument(where + " requires different offsets than the plan");
     }
+}
+
+std::vector<double> pack(const Plan& plan, const std::vector<double>& values) {
+    const auto count = validated_slot_count(plan);
+    if (values.size() != plan.layout.size())
+        throw invalid_argument("value count does not match plan layout length");
+    std::vector<double> out(count, 0.0);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        out[static_cast<std::size_t>(plan.layout[i])] = values[i];
+    return out;
+}
+
+std::vector<double> unpack(const Plan& plan, const std::vector<double>& slots) {
+    const auto count = validated_slot_count(plan);
+    if (slots.size() != count)
+        throw invalid_argument("slot vector length does not match plan slots");
+    std::vector<double> out;
+    out.reserve(plan.layout.size());
+    for (auto slot : plan.layout)
+        out.push_back(slots[static_cast<std::size_t>(slot)]);
+    return out;
+}
+
+std::map<std::uint64_t, std::vector<double>> stage_masks(
+    const Plan& plan, std::size_t stage_index, const std::vector<WeightedEdge>& terms) {
+    const auto& stage = plan.stages.at(stage_index);
+    const auto count = validated_slot_count(plan);
+    if (terms.empty())
+        throw invalid_argument("stage terms must be nonempty");
+
+    std::set<uint64_t> expected;
+    for (auto offset : stage.offsets)
+        if (!expected.insert(offset).second)
+            throw invalid_argument("stage contains duplicate offsets");
+
+    std::set<uint64_t> required;
+    for (const auto& edge : terms) {
+        if (edge.destination >= plan.layout.size() || edge.source >= plan.layout.size())
+            throw invalid_argument("stage term contains an out-of-range item index");
+        if (!std::isfinite(edge.weight))
+            throw invalid_argument("stage term weight must be finite");
+        required.insert((plan.layout[edge.source] + plan.slots - plan.layout[edge.destination]) %
+                        plan.slots);
+    }
+    if (required != expected)
+        throw invalid_argument("stage terms require different offsets than the plan");
+
+    std::map<uint64_t, std::vector<double>> masks;
+    for (auto offset : expected)
+        masks.emplace(offset, std::vector<double>(count, 0.0));
+    for (const auto& edge : terms) {
+        const auto shift =
+            (plan.layout[edge.source] + plan.slots - plan.layout[edge.destination]) % plan.slots;
+        masks.at(shift)[static_cast<std::size_t>(plan.layout[edge.destination])] += edge.weight;
+    }
+    return masks;
 }
 
 }

@@ -1,22 +1,37 @@
 # Read and execute a rotation plan in C++
 
-The C++17 reader loads a [v1 rotation plan](plan-json.md) and checks
-whether its rotations match your application. You can run the reader
-without Python or OpenFHE. Your application still supplies the ciphertexts,
-masks, and operations between stages.
+The C++17 library loads a [v1 rotation plan](plan-json.md), validates its
+rotations against your workload, packs and unpacks logical items, and builds
+per-shift masks. You can build and install `rotkey::plan` without Python or
+OpenFHE. Enable `ROTKEY_WITH_OPENFHE` to add the OpenFHE CKKS stage executor
+in `rotkey::openfhe`.
 
-## Build the reader
+## Build and install
 
 Use CMake 3.24 or newer and an installed nlohmann/json 3.11 or newer.
 To download the pinned 3.12.0 archive instead, pass
-`-DROTKEY_FETCH_JSON=ON` when configuring CMake.
+`-DROTKEY_FETCH_JSON=ON` when you configure CMake.
 
 ```sh
 cmake -S cpp -B build -DBUILD_TESTING=OFF
 cmake --build build
+cmake --install build --prefix /path/to/prefix
 ```
 
-To link the reader into an application, add the checkout to your CMake project.
+`ROTKEY_INSTALL` defaults to `ON` for top-level builds and `OFF` when you embed
+`cpp/` with `add_subdirectory`. Installing exports `rotkey::plan`, and exports
+`rotkey::openfhe` when `ROTKEY_WITH_OPENFHE=ON`.
+
+To consume an installed prefix with CMake, pass that prefix in
+`CMAKE_PREFIX_PATH` and call `find_package`.
+
+```cmake
+find_package(rotkey CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE rotkey::plan)
+```
+
+You do not need nlohmann/json in your consumer project to link `rotkey::plan`.
+To link from a source checkout instead, add `rotkey/cpp` with `add_subdirectory`.
 
 ```cmake
 add_subdirectory(rotkey/cpp)
@@ -51,9 +66,28 @@ int main() {
 }
 ```
 
-Pass the expected period, logical item count, one list of edges per input,
+Pass the expected period, logical item count, one list of edges per stage,
 and any permitted layouts. Omit the fourth argument to allow any valid
 layout. Supply these values independently of the plan.
+
+## Pack values and build stage masks
+
+`rotkey::plan` provides three helpers that do not require OpenFHE.
+
+- `pack(plan, values)` allocates a zero-initialized vector of length
+  `plan.slots` and writes `values[i]` to slot `plan.layout[i]`.
+- `unpack(plan, slots)` reads `slots[plan.layout[i]]` for each logical item
+  and ignores unused slots.
+- `stage_masks(plan, stage_index, terms)` builds one `plan.slots`-length mask
+  vector per rotation offset in `plan.stages[stage_index]`. Pass
+  `rotkey::WeightedEdge{destination, source, weight}` entries. Duplicate
+  `(destination, source)` entries accumulate by addition.
+
+```cpp
+const std::vector<double> packed = rotkey::pack(plan, {1.0, 2.0, -3.0, 4.0});
+const std::vector<rotkey::WeightedEdge> terms{{0, 1, 0.75}, {0, 3, -0.25}};
+const auto masks = rotkey::stage_masks(plan, 0, terms);
+```
 
 ## What each call checks
 
@@ -66,29 +100,35 @@ layout. Supply these values independently of the plan.
   exact set of offsets for each stage from the application's edges.
   Different workloads can require the same rotations. This check cannot
   verify coefficients or the computation that uses the rotations.
-- Invalid documents and workload mismatches raise `std::invalid_argument`.
-  File access failures raise `std::runtime_error`.
+- `pack`, `unpack`, and `stage_masks` verify that `plan.slots` is a power of
+  two of at least 2 and that `plan.layout` contains distinct slots below
+  `plan.slots`. `stage_masks` checks that `terms` is nonempty, every item
+  index is in range, every weight is finite, and the shifts derived from
+  `terms` match `plan.stages[stage_index].offsets` exactly.
+- Invalid documents, workload mismatches, invalid weights, and mismatched
+  shifts raise `std::invalid_argument`. An out-of-range `stage_index` raises
+  `std::out_of_range`. File access failures raise `std::runtime_error`.
 
 Write integers without a decimal point or exponent. The reader supports
 power-of-two periods through `2^63` and signed 64-bit rotation indices.
-The backend can impose smaller limits. The reader holds the document in
-memory and tracks the offsets in each tree. It does not allocate an array
-of length `slots`.
+The backend can impose smaller limits. `parse_plan`, `load`, and
+`check_workload` do not allocate an array of length `slots`. `pack`, `unpack`,
+and `stage_masks` allocate slot vectors of length `plan.slots`.
 
 ## Execute a stage with OpenFHE
 
-Install OpenFHE 1.6.1 or newer and enable `ROTKEY_WITH_OPENFHE` when you
-configure your application. If CMake cannot find OpenFHE, add its installation
-prefix to `CMAKE_PREFIX_PATH`. The executor links the reader automatically.
+Install OpenFHE 1.6.1 or newer and pass `-DROTKEY_WITH_OPENFHE=ON` when you
+configure `rotkey`. Add the OpenFHE installation prefix to `CMAKE_PREFIX_PATH`
+if CMake cannot find it. Linking `rotkey::openfhe` links `rotkey::plan`,
+OpenFHE, and OpenMP when OpenFHE enables OpenMP.
 
 ```cmake
-set(ROTKEY_WITH_OPENFHE ON)
-add_subdirectory(rotkey/cpp)
+find_package(rotkey CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE rotkey::openfhe)
 ```
 
-Use the checked plan above. Generate the rotation keys once on the client.
-Skip key generation if every stage uses only the identity.
+Generate the rotation keys once on the client. Skip key generation if every
+stage uses only the identity.
 
 ```cpp
 #include <rotkey/openfhe.hpp>
@@ -98,42 +138,78 @@ if (!indices.empty())
     cc->EvalRotateKeyGen(keys.secretKey, indices);
 ```
 
-Pack item `i` at `plan.layout[i]` and encrypt the packed values.
-The evaluator uses the input's CKKS context and the rotation keys available
-for that input. It needs no secret key.
+Choose one of three execution functions depending on how you combine rotations.
+
+- `apply_linear_stage(plan, stage_index, input, masks)` streams each rotated
+  ciphertext, multiplies it by its encoded mask, and sums the products into one
+  ciphertext. Prepare `masks` once with `encode_stage_masks(cc, plan,
+  stage_index, terms)`.
+- `for_each_rotation(plan, stage_index, input, callback)` streams each
+  requested offset to `callback(offset, ciphertext)` without keeping completed
+  outputs in a map. It releases every parent ciphertext and hoisted
+  decomposition right after that parent's last child runs, even if the parent
+  was also a requested output.
+- `execute_stage(plan, stage_index, input)` collects all requested rotations
+  into a `std::map<std::uint64_t, Ciphertext>` by calling `for_each_rotation`.
 
 ```cpp
-const auto outputs = rotkey::openfhe::execute_stage(plan, 0, input);
-const auto sum = cc->EvalAdd(outputs.at(1), outputs.at(3));
+const std::vector<rotkey::WeightedEdge> terms{{0, 1, 0.75}, {0, 3, -0.25}};
+const auto masks = rotkey::openfhe::encode_stage_masks(cc, plan, 0, terms);
+const auto output = rotkey::openfhe::apply_linear_stage(plan, 0, input, masks);
 ```
 
-For this example, slot 0 of `sum` holds the sum of items 1 and 3.
-Apply your own masks to select the slots you need. For each later stage,
-pass its zero-based index and the ciphertext your application prepared for it.
-
-The result maps each requested offset to a ciphertext. Offset 0 shares the
-input. Treat the ciphertexts as immutable. After the last rotation of a
-parent, the executor releases its reference to that parent unless the
-caller requested it as an output.
+The evaluator uses the input's CKKS context and rotation keys. It needs no
+secret key. Offset 0 shares the input ciphertext. Treat all delivered
+ciphertexts as immutable.
 
 To share a decomposition, replace `--fast` with [`--hoisted`](hoisting.md)
-in the export command above. The C++ calls stay the same. In this example,
-offsets 1 and 3 both come from the input. The executor calls
-`EvalFastRotationPrecompute` once and `EvalFastRotation` twice.
-
+in the export command. The C++ calls stay the same. When `plan.hoisting` is
+true and a parent has multiple children, the executor calls
+`EvalFastRotationPrecompute` once and `EvalFastRotation` for each child.
 This rule applies to every parent with multiple children, even when their
-rotations are interleaved. The executor releases the decomposition after
-the last child and never reuses it across calls. A parent with one child
-uses `EvalRotate`, as do all rotations when `hoisting` is false.
-Relinearize products before rotating them. The fast path throws
-`std::invalid_argument` if the parent has more or fewer than two components.
+rotations are interleaved. A parent with one child uses `EvalRotate`, as do
+all rotations when `plan.hoisting` is false. Relinearize products before
+rotating them. The fast path throws `std::invalid_argument` if a hoisted
+parent has more or fewer than two components.
 
-Both calls require the period to fit the OpenFHE `uint32_t` range.
-Rotation indices must fit `int32_t`.
-`execute_stage` requires a packed CKKS ciphertext with exactly `plan.slots`
-encoded slots. It rejects duplicate output offsets and offsets the stage
-cannot produce. These checks raise `std::invalid_argument`. A missing
-stage raises `std::out_of_range`. OpenFHE reports missing rotation keys.
+All OpenFHE calls require `plan.slots` to fit `uint32_t` and rotation indices
+to fit `int32_t`. `for_each_rotation`, `execute_stage`, and
+`apply_linear_stage` validate the stage structure, input ciphertext, and mask
+map before invoking any callback or rotation. Invalid arguments raise
+`std::invalid_argument`. A missing stage raises `std::out_of_range`. OpenFHE
+reports missing rotation keys.
+
+## Run the standalone linear stage example
+
+[cpp/examples/linear_stage](../cpp/examples/linear_stage) is a standalone CMake
+project that consumes an installed `rotkey::openfhe` package, loads a checked-in
+plan, evaluates `0.75 * x[1] - 0.25 * x[3]` on `[1, 2, -3, 4]`, and verifies the
+decrypted output `[0.5, 0, 0, 0]`.
+
+To regenerate [cpp/examples/linear_stage/plan.json](../cpp/examples/linear_stage/plan.json)
+from the repository root, run the Python planner.
+
+```sh
+python -m rotkey joint --hoisted --slots 8 --threads 1 --memory-budget 64MiB \
+  --queries 8 --workload examples/cost.json --plan-json \
+  > cpp/examples/linear_stage/plan.json
+```
+
+Install `rotkey` with OpenFHE enabled, then configure, build, and run the
+example.
+
+```sh
+cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release \
+  -DROTKEY_FETCH_JSON=ON -DROTKEY_WITH_OPENFHE=ON \
+  -DCMAKE_PREFIX_PATH=/path/to/openfhe
+cmake --build build
+cmake --install build --prefix /path/to/rotkey-install
+
+cmake -S cpp/examples/linear_stage -B build-example -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="/path/to/rotkey-install;/path/to/openfhe"
+cmake --build build-example
+OMP_NUM_THREADS=1 ./build-example/linear_stage cpp/examples/linear_stage/plan.json
+```
 
 ## Run the tests
 

@@ -2,9 +2,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -16,14 +18,98 @@ void require(bool condition) {
     }
 }
 
-template<class F>
-void rejects(F run, const std::string& input) {
+template<class Error, class F>
+void rejects_with(F run, const std::string& input) {
     try {
         run();
-    } catch (const std::invalid_argument&) {
+    } catch (const Error&) {
         return;
     }
     throw std::runtime_error("accepted invalid input: " + input);
+}
+
+template<class F>
+void rejects(F run, const std::string& input) {
+    rejects_with<std::invalid_argument>(std::move(run), input);
+}
+
+void test_pack_and_masks() {
+    const auto plan = rotkey::parse_plan(R"({
+        "format":"rotkey.plan", "version":1, "slots":8, "layout":[0,7,3],
+        "keys":[-1,4], "hoisting":true,
+        "stages":[
+            {"offsets":[0,3],"steps":[[7,0,-1],[3,7,4]]},
+            {"offsets":[0],"steps":[]}
+        ]
+    })");
+
+    const auto packed = rotkey::pack(plan, {1.5, -2.25, 4.0});
+    require(packed == std::vector<double>{1.5, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, -2.25});
+
+    auto noisy = packed;
+    noisy[1] = 99.0;
+    noisy[5] = -42.0;
+    require(rotkey::unpack(plan, noisy) == std::vector<double>{1.5, -2.25, 4.0});
+
+    rejects([&] { rotkey::pack(plan, {1.0, 2.0}); }, "wrong pack length");
+    rejects([&] { rotkey::pack(plan, {1.0, 2.0, 3.0, 4.0}); }, "excess pack length");
+    rejects([&] { rotkey::unpack(plan, {1.0, 2.0, 3.0}); }, "wrong unpack length");
+
+    const std::vector<rotkey::Plan> invalid_plans{
+        {0, {0}, {}, false, {{{0}, {}}}},
+        {1, {0}, {}, false, {{{0}, {}}}},
+        {6, {0, 1}, {}, false, {{{0}, {}}}},
+        {1ULL << 63, {0}, {}, false, {{{0}, {}}}},
+        {8, {}, {}, false, {{{0}, {}}}},
+        {8, {0, 0}, {}, false, {{{0}, {}}}},
+        {8, {0, 8}, {}, false, {{{0}, {}}}},
+    };
+    for (const auto& bad : invalid_plans) {
+        rejects([&] { rotkey::pack(bad, std::vector<double>(bad.layout.size(), 1.0)); },
+                "invalid plan in pack");
+        rejects([&] { rotkey::unpack(bad, std::vector<double>(8, 0.0)); },
+                "invalid plan in unpack");
+        rejects([&] { rotkey::stage_masks(bad, 0, {{0, 0, 1.0}}); },
+                "invalid plan in stage_masks");
+    }
+
+    const auto masks = rotkey::stage_masks(
+        plan, 0,
+        {{0, 0, 1.5}, {1, 1, -2.0}, {0, 2, 0.75}, {0, 2, -0.25}});
+    require(masks.size() == 2);
+    require(masks.at(0) == std::vector<double>{1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0});
+    require(masks.at(3) == std::vector<double>{0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+
+    const auto identity_masks = rotkey::stage_masks(plan, 1, {{1, 1, 3.25}});
+    require(identity_masks.size() == 1);
+    require(identity_masks.at(0) == std::vector<double>{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.25});
+
+    rejects_with<std::out_of_range>(
+        [&] { rotkey::stage_masks(plan, 2, {{0, 0, 1.0}}); }, "stage index out of range");
+    rejects([&] { rotkey::stage_masks(plan, 0, {}); }, "empty terms");
+    rejects([&] { rotkey::stage_masks(plan, 0, {{3, 0, 1.0}, {0, 2, 1.0}}); },
+            "destination out of range");
+    rejects([&] { rotkey::stage_masks(plan, 0, {{0, 3, 1.0}, {0, 2, 1.0}}); },
+            "source out of range");
+    rejects([&] { rotkey::stage_masks(plan, 0, {{0, 0, 1.0}}); }, "missing shift");
+    rejects([&] { rotkey::stage_masks(plan, 0, {{0, 0, 1.0}, {0, 2, 1.0}, {0, 1, 1.0}}); },
+            "extra shift");
+    rejects([&] {
+        rotkey::stage_masks(
+            plan, 0, {{0, 0, std::numeric_limits<double>::quiet_NaN()}, {0, 2, 1.0}});
+    }, "NaN weight");
+    rejects([&] {
+        rotkey::stage_masks(
+            plan, 0, {{0, 0, std::numeric_limits<double>::infinity()}, {0, 2, 1.0}});
+    }, "positive infinity weight");
+    rejects([&] {
+        rotkey::stage_masks(
+            plan, 0, {{0, 0, -std::numeric_limits<double>::infinity()}, {0, 2, 1.0}});
+    }, "negative infinity weight");
+
+    const rotkey::Plan duplicate_offsets{8, {0, 1}, {}, false, {{{0, 0}, {}}}};
+    rejects([&] { rotkey::stage_masks(duplicate_offsets, 0, {{0, 0, 1.0}}); },
+            "duplicate stage offsets");
 }
 
 void test_reader() {
@@ -113,5 +199,6 @@ int main(int argc, char** argv) {
         rotkey::check_workload(plan, {8, 4, {{{0, 1}, {0, 3}}}, {{0, 1, 2, 3}}});
     } else {
         test_reader();
+        test_pack_and_masks();
     }
 }
