@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(rotkey VERSION 0.5.0 LANGUAGES CXX)
+project(rotkey VERSION 0.6.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

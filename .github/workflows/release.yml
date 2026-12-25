@@ -59,10 +59,12 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
           test "$TAG" = "v$version"
+          cmake_version=$(sed -n 's/^project(rotkey VERSION \([0-9][0-9.]*\) LANGUAGES CXX)$/\1/p' cpp/CMakeLists.txt)
+          test "$cmake_version" = "$version"
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" |
             jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
       - name: Verify the release research files
-        if: inputs.tag == 'v0.4.0' || inputs.tag == 'v0.5.0'
+        if: inputs.tag == 'v0.4.0' || inputs.tag == 'v0.5.0' || inputs.tag == 'v0.6.0'
         working-directory: docs/assets/${{ inputs.tag }}
         run: sha256sum --check --strict measurements.sha256
       - name: Install the pinned build backend
@@ -207,7 +209,7 @@ jobs:
           (cd packages && sha256sum --check --strict SHA256SUMS)
           notes=(--generate-notes --title "rotkey $TAG"
             --notes "Verify the [CI key and its root signature]($source/keys/README.md), then [check the signed manifest and both packages]($source/docs/releases.md#verify-downloaded-files). See [SLSA build provenance]($PROVENANCE_URL).")
-          if [[ "$TAG" == v0.4.0 || "$TAG" == v0.5.0 ]]; then
+          if [[ "$TAG" == v0.4.0 || "$TAG" == v0.5.0 || "$TAG" == v0.6.0 ]]; then
             gh api "repos/$repo/contents/.github/release-notes/$TAG.md?ref=$GITHUB_SHA" --jq .content |
               base64 --decode | sed 's/\r$//' > release-notes.md
             if ! IFS= read -r heading < release-notes.md || [[ ! "$heading" =~ ^#\ [^[:space:]#] ]]; then
@@ -217,7 +219,12 @@ jobs:
             title=${heading#"# "}
             body=$(sed '1d;2{/^$/d;}' release-notes.md)
             plots="https://raw.githubusercontent.com/$repo/@COMMIT@/docs/assets/$TAG"
-            for plot in overview.png savings.png; do
+            if [[ "$TAG" == v0.6.0 ]]; then
+              expected_plots=(execution.png memory.png)
+            else
+              expected_plots=(overview.png savings.png)
+            fi
+            for plot in "${expected_plots[@]}"; do
               if ! grep '^!\[' release-notes.md | grep -Fq "]($plots/$plot)"; then
                 echo "Missing plot reference in the $TAG release notes: $plot" >&2
                 exit 1
@@ -240,7 +247,7 @@ jobs:
           gh api "repos/$repo/releases/$id" > draft.json
           jq -e --arg sha "$GITHUB_SHA" --arg tag "$TAG" \
             '.draft and .tag_name == $tag and .target_commitish == $sha' draft.json
-          if [[ "$TAG" == v0.4.0 || "$TAG" == v0.5.0 ]]; then
+          if [[ "$TAG" == v0.4.0 || "$TAG" == v0.5.0 || "$TAG" == v0.6.0 ]]; then
             jq -e --arg title "$title" --arg body "$body" \
               '.name == $title and (.body | gsub("\r\n"; "\n") | sub("\n+$"; "")) == $body' draft.json
           fi

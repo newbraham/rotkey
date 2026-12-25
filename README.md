@@ -107,11 +107,14 @@ rotation-key budget stays separate.
 To export the selected rotations, replace `--json` with
 [`--plan-json`](docs/plan-json.md). The same versioned format works with
 `joint`, `adaptive`, and `certify`. Keep `--json` for the full report.
-The [C++17 reader](docs/cpp.md) checks the exported plan against your
-input pairs before you generate rotation keys. The
-[OpenFHE executor](docs/cpp.md#execute-a-stage-with-openfhe) runs each
-CKKS stage without starting Python. For plans exported with `--hoisted`,
-rotations of the same parent share one decomposition.
+The installable [C++17 library](docs/cpp.md) (`rotkey::plan`) validates the
+plan against your input pairs and provides `pack`, `unpack`, and `stage_masks`
+without OpenFHE. The optional
+[OpenFHE executor](docs/cpp.md#execute-a-stage-with-openfhe) (`rotkey::openfhe`)
+streams rotations and linear stages without starting Python, sharing one
+decomposition per multi-child parent when `--hoisted` is enabled. See
+[cpp/examples/linear_stage](cpp/examples/linear_stage) for a standalone CMake
+consumer that uses `find_package(rotkey CONFIG REQUIRED)`.
 
 ## Choose a plan for repeated queries
 
@@ -385,6 +388,16 @@ python -m unittest discover -v
 
 To include the OpenFHE smoke tests in an environment with compatible bindings,
 run `ROTKEY_TEST_OPENFHE=1 OMP_NUM_THREADS=1 python -m unittest discover -v`.
+
+To run the C++17 tests, configure and build `cpp/` with CMake (add
+`-DROTKEY_WITH_OPENFHE=ON` when OpenFHE 1.6.1 is installed; see
+[docs/cpp.md](docs/cpp.md#run-the-tests)):
+
+```sh
+cmake -S cpp -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
 ### Fuzzing
 
