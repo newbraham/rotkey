@@ -9,6 +9,10 @@ if(@ROTKEY_WITH_OPENFHE@)
     endif()
 endif()
 
+if(@ROTKEY_WITH_SEAL@)
+    find_dependency(SEAL 4.7 CONFIG)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/rotkeyTargets.cmake")
 
 if(@ROTKEY_WITH_OPENFHE@ AND TARGET rotkey::openfhe)

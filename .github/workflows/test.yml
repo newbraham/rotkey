@@ -131,3 +131,59 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/rotkey-install;$RUNNER_TEMP/openfhe"
           cmake --build "$RUNNER_TEMP/linear-stage-build" --parallel 2
           "$RUNNER_TEMP/linear-stage-build/linear_stage" cpp/examples/linear_stage/plan.json
+
+  cpp-seal:
+    name: C++ plan reader with Microsoft SEAL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SEAL_REV: 61cc4c779e4fac2ef13f8d3daab716298d345e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: seal
+        with:
+          path: ${{ runner.temp }}/seal
+          key: seal-ubuntu-24.04-${{ runner.arch }}-v1-${{ env.SEAL_REV }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.seal.outputs.cache-hit != 'true'
+        with:
+          repository: microsoft/SEAL
+          ref: ${{ env.SEAL_REV }}
+          path: seal-src
+          persist-credentials: false
+      - name: Build and install Microsoft SEAL
+        if: steps.seal.outputs.cache-hit != 'true'
+        run: |
+          cmake -S seal-src -B seal-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/seal" \
+            -DSEAL_USE_CXX17=ON \
+            -DSEAL_BUILD_DEPS=OFF \
+            -DSEAL_USE_MSGSL=OFF \
+            -DSEAL_USE_ZLIB=OFF \
+            -DSEAL_USE_ZSTD=OFF \
+            -DSEAL_USE_INTEL_HEXL=OFF \
+            -DSEAL_BUILD_BENCH=OFF \
+            -DSEAL_BUILD_EXAMPLES=OFF \
+            -DSEAL_BUILD_TESTS=OFF \
+            -DSEAL_BUILD_SEAL_C=OFF
+          cmake --build seal-build --parallel 2
+          cmake --install seal-build
+      - run: >-
+          cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release
+          -DROTKEY_FETCH_JSON=ON -DROTKEY_WITH_SEAL=ON -DBUILD_TESTING=ON
+          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/seal"
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure --no-tests=error -E '^seal$'
+      - run: ctest --test-dir build --output-on-failure --no-tests=error -R '^seal$'
+      - run: cmake --install build --prefix "$RUNNER_TEMP/rotkey-install"
+      - name: Build and run installed seal_linear_stage example
+        run: |
+          cmake -S cpp/examples/seal_linear_stage -B "$RUNNER_TEMP/seal-linear-stage-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/rotkey-install;$RUNNER_TEMP/seal"
+          cmake --build "$RUNNER_TEMP/seal-linear-stage-build" --parallel 2
+          "$RUNNER_TEMP/seal-linear-stage-build/seal_linear_stage" cpp/examples/seal_linear_stage/plan.json
