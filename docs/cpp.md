@@ -2,9 +2,9 @@
 
 The C++17 library loads a [v1 rotation plan](plan-json.md), validates its
 rotations against your workload, packs and unpacks logical items, and builds
-per-shift masks. You can build and install `rotkey::plan` without Python or
-OpenFHE. Enable `ROTKEY_WITH_OPENFHE` to add the OpenFHE CKKS stage executor
-in `rotkey::openfhe`.
+per-shift masks. You can build and install `rotkey::plan` without Python,
+OpenFHE, or Microsoft SEAL. Enable `ROTKEY_WITH_OPENFHE` for `rotkey::openfhe`
+or `ROTKEY_WITH_SEAL` for `rotkey::seal`.
 
 ## Build and install
 
@@ -19,8 +19,9 @@ cmake --install build --prefix /path/to/prefix
 ```
 
 `ROTKEY_INSTALL` defaults to `ON` for top-level builds and `OFF` when you embed
-`cpp/` with `add_subdirectory`. Installing exports `rotkey::plan`, and exports
-`rotkey::openfhe` when `ROTKEY_WITH_OPENFHE=ON`.
+`cpp/` with `add_subdirectory`. Installing exports `rotkey::plan`,
+`rotkey::openfhe` when `ROTKEY_WITH_OPENFHE=ON`, and `rotkey::seal` when
+`ROTKEY_WITH_SEAL=ON`.
 
 To consume an installed prefix with CMake, pass that prefix in
 `CMAKE_PREFIX_PATH` and call `find_package`.
@@ -211,11 +212,91 @@ cmake --build build-example
 OMP_NUM_THREADS=1 ./build-example/linear_stage cpp/examples/linear_stage/plan.json
 ```
 
+## Execute a stage with Microsoft SEAL
+
+Install Microsoft SEAL 4.7 or newer and pass `-DROTKEY_WITH_SEAL=ON` when you
+configure `rotkey`. Add the SEAL installation prefix to `CMAKE_PREFIX_PATH` if
+CMake cannot find it. Linking `rotkey::seal` links `rotkey::plan` and
+`SEAL::seal` (or `SEAL::seal_shared`).
+
+```cmake
+find_package(rotkey CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE rotkey::seal)
+```
+
+Generate Galois keys once on the client from `rotkey::seal::rotation_steps`.
+Skip key generation if every stage uses only the identity.
+
+```cpp
+#include <rotkey/seal.hpp>
+
+const auto steps = rotkey::seal::rotation_steps(plan);
+if (!steps.empty())
+    keygen.create_galois_keys(steps, galois_keys);
+```
+
+Choose one of three execution functions depending on how you combine rotations.
+
+- `apply_linear_stage(context, evaluator, galois_keys, plan, stage_index, input, masks)`
+  streams each rotated ciphertext, skips zero masks, multiplies non-zero masks
+  with `multiply_plain`, and sums the products into one ciphertext. Prepare
+  `masks` with `encode_stage_masks(context, encoder, plan, stage_index, terms,
+  parms_id, scale)`. If every mask is zero, it throws `std::invalid_argument`.
+- `for_each_rotation(context, evaluator, galois_keys, plan, stage_index, input, callback)`
+  streams each requested offset to `callback(offset, ciphertext)`. When
+  `plan.hoisting` is true and a parent has multiple children, it calls the
+  batched `Evaluator::rotate_vector` overload once for all siblings and
+  releases the parent immediately. Otherwise it calls single-step
+  `Evaluator::rotate_vector`.
+- `execute_stage(context, evaluator, galois_keys, plan, stage_index, input)`
+  collects all requested rotations into a
+  `std::map<std::uint64_t, ::seal::Ciphertext>`.
+
+All SEAL calls require a CKKS context with `poly_modulus_degree() / 2 ==
+plan.slots`, nonzero rotation steps in `(-slots/2, slots/2]` fitting `int`,
+and a non-transparent two-component input ciphertext whose `parms_id` belongs
+to `context`.
+
+## Run the standalone SEAL linear stage example
+
+[cpp/examples/seal_linear_stage](../cpp/examples/seal_linear_stage) consumes an
+installed `rotkey::seal` package, loads a checked-in plan for 4096 slots,
+evaluates `0.75 * x[1] - 0.25 * x[3]` on `[1, 2, -3, 4]`, and verifies the
+decrypted output `[0.5, 0, 0, 0]`.
+
+To regenerate
+[cpp/examples/seal_linear_stage/plan.json](../cpp/examples/seal_linear_stage/plan.json)
+from the repository root, run the Python planner.
+
+```sh
+python -m rotkey joint --hoisted --slots 4096 --depth 1 --scale-bits 14 \
+  --ring-dimension 8192 --threads 1 --memory-budget 64MiB \
+  --queries 8 --workload examples/cost.json --plan-json \
+  > cpp/examples/seal_linear_stage/plan.json
+```
+
+Install `rotkey` with SEAL enabled, then configure, build, and run the example.
+
+```sh
+cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release \
+  -DROTKEY_FETCH_JSON=ON -DROTKEY_WITH_SEAL=ON \
+  -DCMAKE_PREFIX_PATH=/path/to/seal
+cmake --build build
+cmake --install build --prefix /path/to/rotkey-install
+
+cmake -S cpp/examples/seal_linear_stage -B build-seal-example \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="/path/to/rotkey-install;/path/to/seal"
+cmake --build build-seal-example
+./build-seal-example/seal_linear_stage cpp/examples/seal_linear_stage/plan.json
+```
+
 ## Run the tests
 
 The interoperability test exports plans with Python 3.10 or newer and
 loads them in C++.
-Add `-DROTKEY_WITH_OPENFHE=ON` to test encrypted rotations and decryption.
+Add `-DROTKEY_WITH_OPENFHE=ON` or `-DROTKEY_WITH_SEAL=ON` to test encrypted
+rotations and decryption.
 
 ```sh
 cmake -S cpp -B build -DBUILD_TESTING=ON
