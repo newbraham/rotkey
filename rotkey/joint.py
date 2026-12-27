@@ -10,6 +10,7 @@ from typing import TypeVar
 
 from rotkey import CKKSEstimate, PlanningWork, optimize
 from rotkey._ckks import _estimate_for_keys, _validate_slots
+from rotkey._native import UNAVAILABLE, connect_native
 from rotkey._search import MAX_STEPS, InfeasibleError, StepLimitError
 
 
@@ -117,6 +118,9 @@ def _from_paths(slots, offsets, paths):
 
 def _connect(slots, offsets, keys, spare, work):
     """Grow a tree by attaching a closest missing target, reusing each branch."""
+    steps = connect_native(slots, offsets, keys, spare, work)
+    if steps is not UNAVAILABLE:
+        return None if steps is None else Stage(offsets, steps)
     missing = set(offsets) - {0}
     steps = []
     queue = [(0, 0, 0)]

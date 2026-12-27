@@ -37,11 +37,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: cmake -S cpp -B build -DROTKEY_FETCH_JSON=ON -DCMAKE_BUILD_TYPE=Release
+      - run: >-
+          cmake -S cpp -B build -DROTKEY_FETCH_JSON=ON -DROTKEY_WITH_PLANNER=ON
+          -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
       - run: cmake --install build --prefix "$RUNNER_TEMP/rotkey-install"
-      - name: Verify installed rotkey::plan package
+      - name: Verify installed rotkey::plan and rotkey::planner packages
         run: |
           mkdir -p "$RUNNER_TEMP/consumer"
           cat <<'EOF' > "$RUNNER_TEMP/consumer/CMakeLists.txt"
@@ -49,10 +51,11 @@ jobs:
           project(rotkey_consumer LANGUAGES CXX)
           find_package(rotkey CONFIG REQUIRED)
           add_executable(consumer main.cpp)
-          target_link_libraries(consumer PRIVATE rotkey::plan)
+          target_link_libraries(consumer PRIVATE rotkey::plan rotkey::planner)
           EOF
           cat <<'EOF' > "$RUNNER_TEMP/consumer/main.cpp"
           #include <rotkey/plan.hpp>
+          #include <rotkey/planner.h>
           #include <stdexcept>
           int main() {
               const auto plan = rotkey::parse_plan(R"({"format":"rotkey.plan","version":1,"slots":4,"layout":[0,2],"keys":[2],"hoisting":false,"stages":[{"offsets":[2],"steps":[[2,0,2]]}]})");
@@ -60,6 +63,8 @@ jobs:
               const auto unpacked = rotkey::unpack(plan, packed);
               if (unpacked.size() != 2 || unpacked[0] != 1.5 || unpacked[1] != -2.5)
                   throw std::runtime_error("pack/unpack mismatch");
+              if (rotkey_planner_abi_version() != ROTKEY_PLANNER_ABI_VERSION)
+                  throw std::runtime_error("planner ABI mismatch");
           }
           EOF
           cmake -S "$RUNNER_TEMP/consumer" -B "$RUNNER_TEMP/consumer-build" \
@@ -67,6 +72,11 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/rotkey-install"
           cmake --build "$RUNNER_TEMP/consumer-build"
           "$RUNNER_TEMP/consumer-build/consumer"
+      - name: Verify Python native planner bindings
+        env:
+          ROTKEY_PLANNER: native
+          ROTKEY_PLANNER_LIB: ${{ github.workspace }}/build/librotkey_planner.so
+        run: python3 -m unittest tests/test_native_planner.py -v
 
   cpp-openfhe:
     name: C++ plan reader with OpenFHE

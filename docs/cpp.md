@@ -222,3 +222,31 @@ cmake -S cpp -B build -DBUILD_TESTING=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+## Optional native planner kernels
+
+Pass `-DROTKEY_WITH_PLANNER=ON` to build the shared C++17 library
+`rotkey_planner` (exported as `rotkey::planner`) with zero external
+dependencies. It provides the `extern "C"` implementations of the tree
+connection and shortest-path BFS kernels declared in
+`cpp/include/rotkey/planner.h`.
+
+```sh
+cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DROTKEY_WITH_PLANNER=ON
+cmake --build build
+ctest --test-dir build --output-on-failure -R '^planner$'
+```
+
+When present, Python can load `rotkey_planner` via `ctypes` using two
+environment variables:
+
+- `ROTKEY_PLANNER`: `auto` (default, use the native library if found and fall
+  back to pure Python), `python` (always use pure Python), or `native` (require
+  the native library and raise `RuntimeError` if unavailable or ABI-mismatched).
+- `ROTKEY_PLANNER_LIB`: explicit path to the compiled `rotkey_planner` shared
+  library.
+
+```sh
+ROTKEY_PLANNER=native ROTKEY_PLANNER_LIB="$PWD/build/librotkey_planner.so" \
+  python -m unittest tests/test_native_planner.py -v
+```
