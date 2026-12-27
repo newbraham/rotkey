@@ -3,6 +3,7 @@ from itertools import combinations, cycle, pairwise, product
 from math import comb, gcd, isqrt
 from random import Random
 
+from rotkey._native import UNAVAILABLE, shortest_native
 from rotkey._work import PlanningWork
 
 
@@ -19,6 +20,9 @@ class StepLimitError(InfeasibleError):
 
 
 def _shortest(slots, weights, keys, limit=float("inf"), *, work=None):
+    paths = shortest_native(slots, weights, keys, limit, work)
+    if paths is not UNAVAILABLE:
+        return paths
     previous = {0: 0}
     queue = deque([(0, 0)])
     missing = {shift % slots: weight for shift, weight in weights.items()}

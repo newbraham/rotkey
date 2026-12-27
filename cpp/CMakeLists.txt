@@ -51,6 +51,21 @@ if(ROTKEY_WITH_OPENFHE)
     endif()
 endif()
 
+option(ROTKEY_WITH_PLANNER "Build optional C++17 native planner kernels" OFF)
+if(ROTKEY_WITH_PLANNER)
+    add_library(rotkey_planner SHARED src/planner.cpp)
+    add_library(rotkey::planner ALIAS rotkey_planner)
+    set_target_properties(rotkey_planner PROPERTIES
+        EXPORT_NAME planner
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    target_compile_definitions(rotkey_planner PRIVATE ROTKEY_PLANNER_BUILDING)
+    target_compile_features(rotkey_planner PUBLIC cxx_std_17)
+    target_include_directories(rotkey_planner PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+endif()
+
 option(ROTKEY_INSTALL "Generate install targets for rotkey C++ libraries" ${PROJECT_IS_TOP_LEVEL})
 if(ROTKEY_INSTALL)
     set(rotkey_install_targets rotkey_plan)
@@ -58,6 +73,10 @@ if(ROTKEY_INSTALL)
     if(ROTKEY_WITH_OPENFHE)
         list(APPEND rotkey_install_targets rotkey_openfhe)
         list(APPEND rotkey_install_headers include/rotkey/openfhe.hpp)
+    endif()
+    if(ROTKEY_WITH_PLANNER)
+        list(APPEND rotkey_install_targets rotkey_planner)
+        list(APPEND rotkey_install_headers include/rotkey/planner.h)
     endif()
 
     install(TARGETS ${rotkey_install_targets}
@@ -104,6 +123,12 @@ if(PROJECT_IS_TOP_LEVEL)
             target_link_libraries(test_openfhe PRIVATE rotkey::openfhe)
             add_test(NAME openfhe COMMAND test_openfhe)
             set_tests_properties(openfhe PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+        endif()
+
+        if(ROTKEY_WITH_PLANNER)
+            add_executable(test_planner tests/planner.cpp)
+            target_link_libraries(test_planner PRIVATE rotkey::planner)
+            add_test(NAME planner COMMAND test_planner)
         endif()
     endif()
 endif()
