@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from rotkey._ckks import _validate_ckks_parameters
 from rotkey.joint import JointPlan, Stage
+from rotkey.levels import LevelSchedule
 
 
 @dataclass(frozen=True)
@@ -54,8 +55,12 @@ def _uses(stage: Stage, slots: int, keys: set[int]) -> Counter[int]:
     return uses
 
 
-def estimate_memory(plan: JointPlan) -> MemoryEstimate:
-    """Estimate one query with OpenFHE 1.6.1 CKKS FLEXIBLEAUTOEXT.
+def estimate_memory(
+    plan: JointPlan,
+    *,
+    schedule: LevelSchedule | None = None,
+) -> MemoryEstimate:
+    """Estimate one query with OpenFHE 1.6.1 CKKS FLEXIBLEAUTOEXT or a LevelSchedule.
 
     Each degree-one ciphertext has two components. Each remaining Q limb
     stores eight bytes per coefficient per component. Sample each native
@@ -68,17 +73,31 @@ def estimate_memory(plan: JointPlan) -> MemoryEstimate:
         raise ValueError("provide at least one stage")
     config = plan.estimate
     _validate_ckks_parameters(plan.slots, config.depth, config.scale_bits, config.ring_dimension)
-    if config.q_limbs != config.depth + 2:
-        raise ValueError("expected depth + 2 Q limbs for FLEXIBLEAUTOEXT")
-    if config.depth < 2 * len(plan.stages) - 1:
-        raise ValueError("insufficient depth for the mask products and interstage squares")
+    if schedule is None:
+        if config.q_limbs != config.depth + 2:
+            raise ValueError("expected depth + 2 Q limbs for FLEXIBLEAUTOEXT")
+        if config.depth < 2 * len(plan.stages) - 1:
+            raise ValueError("insufficient depth for the mask products and interstage squares")
+        q_limbs = config.q_limbs
+        level_pairs = tuple((2 * index, 2 * index + 1) for index in range(len(plan.stages)))
+    else:
+        if not isinstance(schedule, LevelSchedule):
+            raise TypeError("schedule must be a LevelSchedule or None")
+        if not schedule.feasible:
+            raise ValueError("schedule is infeasible")
+        if len(schedule.stages) != len(plan.stages):
+            raise ValueError("schedule stage count does not match plan stage count")
+        if schedule.chain.depth != config.depth:
+            raise ValueError("schedule depth does not match plan depth")
+        if schedule.chain.scale_bits != config.scale_bits:
+            raise ValueError("schedule scale_bits does not match plan scale_bits")
+        q_limbs = schedule.chain.q_limbs
+        level_pairs = tuple((s.input_level, s.product_level) for s in schedule.stages)
 
     keys = set(plan.keys)
     stages: list[StageMemory] = []
     value = rotated = term = total = None
-    for index, stage in enumerate(plan.stages):
-        input_level = 2 * index
-        product_level = input_level + 1
+    for stage, (input_level, product_level) in zip(plan.stages, level_pairs, strict=True):
         uses = _uses(stage, plan.slots, keys)
         retained: set[_Ciphertext] = set()
         peak_bytes = peak_live = 0
@@ -92,7 +111,7 @@ def estimate_memory(plan: JointPlan) -> MemoryEstimate:
             if retained:
                 counts[input_level] += len(retained)
             live = sum(counts.values())
-            limbs = sum((config.q_limbs - k) * n for k, n in counts.items())
+            limbs = sum((q_limbs - k) * n for k, n in counts.items())
             size = 2 * 8 * config.ring_dimension * limbs
             peak_live = max(peak_live, live)
             if size > peak_bytes:
