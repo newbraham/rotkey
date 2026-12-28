@@ -111,8 +111,11 @@ The installable [C++17 library](docs/cpp.md) (`rotkey::plan`) validates the
 plan against your input pairs and provides `pack`, `unpack`, and `stage_masks`
 without OpenFHE. The optional
 [OpenFHE executor](docs/cpp.md#execute-a-stage-with-openfhe) (`rotkey::openfhe`)
-streams rotations and linear stages without starting Python, sharing one
-decomposition per multi-child parent when `--hoisted` is enabled. See
+and [Microsoft SEAL executor](docs/cpp.md#execute-a-stage-with-microsoft-seal)
+(`rotkey::seal`) stream rotations and linear stages without starting Python,
+sharing one decomposition per multi-child parent when `--hoisted` is enabled.
+The Go module [go/rotkey](go/rotkey) runs the same plans on Lattigo v6. See
+[docs/backends.md](docs/backends.md) to compare all three backends and
 [cpp/examples/linear_stage](cpp/examples/linear_stage) for a standalone CMake
 consumer that uses `find_package(rotkey CONFIG REQUIRED)`.
 

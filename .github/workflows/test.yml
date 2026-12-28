@@ -187,3 +187,26 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/rotkey-install;$RUNNER_TEMP/seal"
           cmake --build "$RUNNER_TEMP/seal-linear-stage-build" --parallel 2
           "$RUNNER_TEMP/seal-linear-stage-build/seal_linear_stage" cpp/examples/seal_linear_stage/plan.json
+
+  go-lattigo:
+    name: Go adapter with Lattigo v6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: go/rotkey/go.sum
+      - run: go vet ./...
+        working-directory: go/rotkey
+      - run: go test -race -v ./...
+        working-directory: go/rotkey
+      - name: Export plan and run linear_stage example
+        run: |
+          python3 -m rotkey joint --hoisted --slots 4096 --depth 1 --scale-bits 14 \
+            --ring-dimension 8192 --threads 1 --memory-budget 64MiB \
+            --queries 8 --workload examples/cost.json --plan-json > /tmp/plan.json
+          cd go/rotkey && go run ./examples/linear_stage /tmp/plan.json
