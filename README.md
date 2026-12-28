@@ -178,6 +178,11 @@ time, serialized key size and peak process memory under two key budgets.
 The experiment separates executing the same `rotkey.plan` v1 schedule in C++
 versus Python from automatic plan selection inside C++, including regressions.
 
+[Benchmark the native C++17 planner and cross-backend execution](docs/validation-v0.7.md).
+The measurements compare pure Python against `rotkey::planner` across 23 cases
+and run identical saved plans single-threaded on OpenFHE 1.6.1, Microsoft SEAL
+4.7.3, and Lattigo v6.3.0.
+
 ## Estimate rotation-key memory without OpenFHE
 
 ```sh
