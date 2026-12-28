@@ -1,0 +1,20 @@
+date_utc: 2026-12-28T02:59:28Z
+base_commit: 3783a3a
+os: Debian GNU/Linux 13 (trixie)
+kernel: 6.12.122+deb13-cloud-amd64 x86_64
+cpu: AMD Ryzen Threadripper PRO 7955WX 16-Cores
+logical_cpus: 32
+pinned_cpu: 18
+threads_backends: 1 (OMP_NUM_THREADS=1, OPENBLAS_NUM_THREADS=1, OMP_THREAD_LIMIT=1, GOMAXPROCS=1)
+gcc: g++ (Debian 14.2.0-19) 14.2.0
+cmake: cmake version 3.31.6
+go: go version go1.26.12 linux/amd64
+python: Python 3.13.5
+numpy: 2.5.5
+pdflatex: pdfTeX 3.141592653-2.6-1.40.26 (TeX Live 2025/dev/Debian)
+openfhe: 1.6.1 (HYBRID, FLEXIBLEAUTOEXT, ScalingModSize=50, FirstModSize=60, HEStd_128_classic, ring_dim=2*slots)
+seal: 4.7.3 (CKKS, scale=2^50, moon={60,50,50,60}, energy={60,50,50,50,60}, poly_modulus_degree=2*slots)
+lattigo: v6.3.0 (CKKS, LogDefaultScale=50, moon LogN=14 LogQ={60,50,50} LogP={61}, energy LogN=15 LogQ={60,50,50,50} LogP={61})
+blocks: 8
+load_before:  23:50:32 up 3 days, 13:08,  5 users,  load average: 1.53, 1.26, 1.11
+load_after:  23:59:26 up 3 days, 13:17,  5 users,  load average: 2.08, 1.98, 1.57
