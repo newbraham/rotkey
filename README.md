@@ -398,14 +398,17 @@ To include the OpenFHE smoke tests in an environment with compatible bindings,
 run `ROTKEY_TEST_OPENFHE=1 OMP_NUM_THREADS=1 python -m unittest discover -v`.
 
 To run the C++17 tests, configure and build `cpp/` with CMake (add
-`-DROTKEY_WITH_OPENFHE=ON` when OpenFHE 1.6.1 is installed; see
-[docs/cpp.md](docs/cpp.md#run-the-tests)):
+`-DROTKEY_WITH_OPENFHE=ON` for OpenFHE 1.6.1, `-DROTKEY_WITH_SEAL=ON` for
+Microsoft SEAL 4.7, or `-DROTKEY_WITH_PLANNER=ON` for the optional native
+planner kernels; see [docs/cpp.md](docs/cpp.md#run-the-tests)):
 
 ```sh
 cmake -S cpp -B build -DBUILD_TESTING=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+To test the Go Lattigo v6 adapter, run `go test ./...` inside `go/rotkey`.
 
 ### Fuzzing
 
