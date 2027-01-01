@@ -17,6 +17,8 @@ with atheris.instrument_imports(include=["rotkey"]):
     from rotkey.certified import certify
     from rotkey.cost import optimize_cost
     from rotkey.joint import optimize_joint
+    from rotkey.memory import estimate_memory
+    from rotkey.precision import optimize_precision
     from rotkey.timing import (
         PlanningTiming,
         SearchTiming,
@@ -343,6 +345,60 @@ def fuzz_cost_and_timing(data):
             assert fixed_a + (first - 1) * qa >= fixed_b + (first - 1) * qb
 
 
+def fuzz_precision(data):
+    slots, shape, stages = make_small_workload(data, slot_choices=(4, 8), max_stages=2, max_edges=4)
+    depth = max(2, 2 * len(stages) - 1)
+    capacity = data.ConsumeIntInRange(0, min(2, slots - 1))
+    key_budget = budget(slots, capacity, depth=depth)
+    low = data.ConsumeIntInRange(30, 48)
+    high = data.ConsumeIntInRange(low, min(52, low + 6))
+    max_error = data.PickValueInList([1e-2, 1e-5, 1e-9, 1e-20])
+    queries = data.ConsumeIntInRange(1, 4)
+    hoisted = data.PickValueInList([None, True, False])
+    result = optimize_precision(
+        slots, shape, stages,
+        memory_budget=key_budget, max_error=max_error, depth=depth,
+        scale_range=(low, high), queries=queries, hoisted=hoisted, threads=1,
+    )
+    encoded = json.dumps(result.to_dict(), allow_nan=False)
+    assert isinstance(json.loads(encoded), dict)
+    if not result.feasible:
+        assert result.selected is None
+        assert result.frontier == ()
+        assert result.diagnostics is not None
+        if result.diagnostics.reason == "max_error_exceeded":
+            assert result.diagnostics.best_achievable_error is not None
+            assert result.diagnostics.best_achievable_error > max_error
+            assert result.diagnostics.bit_shortfall is not None
+            assert result.diagnostics.bit_shortfall > 0.0
+        return
+
+    assert result.selected == result.frontier[0]
+    assert result.diagnostics is None
+    points = []
+    for choice in result.frontier:
+        assert choice.plan.estimate.rss_bytes <= key_budget
+        assert choice.precision.feasible
+        assert choice.precision.max_error <= max_error
+        assert choice.scale_bits == choice.plan.estimate.scale_bits
+        if hoisted is not None:
+            assert choice.hoisted is hoisted
+        usage = estimate_memory(choice.plan, schedule=choice.precision.schedule)
+        assert choice.memory == usage
+        verify_joint_execution(choice.plan, stages)
+        points.append((
+            choice.total_cost,
+            choice.plan.estimate.rss_bytes,
+            choice.memory.peak_bytes,
+            choice.precision.max_error,
+        ))
+    assert points == sorted(points)
+    for i, left in enumerate(points):
+        for j, right in enumerate(points):
+            if i != j:
+                assert not dominates(left, right)
+
+
 def fuzz_cli(data):
     slots = data.ConsumeIntInRange(-2, 18)
     radix = data.ConsumeIntInRange(-2, 8)
@@ -362,7 +418,7 @@ def fuzz_cli(data):
 
 
 def fuzz_cli_subcommands(data):
-    subcommand = data.PickValueInList(["optimize", "joint", "joint_cost"])
+    subcommand = data.PickValueInList(["optimize", "joint", "joint_cost", "precision"])
     expected_exit = None
     with TemporaryDirectory() as tmp:
         workload_path = Path(tmp, "workload.json")
@@ -380,6 +436,28 @@ def fuzz_cli_subcommands(data):
             argv = [
                 "rotkey", "optimize", "--slots", "8", "--threads", "1",
                 "--memory-budget", budget_arg, "--workload", str(workload_path), "--json",
+            ]
+        elif subcommand == "precision":
+            if data.ConsumeBool():
+                slots, shape, stages = make_small_workload(data, slot_choices=(4, 8), max_stages=1, max_edges=3)
+                payload = {"shape": list(shape), "stages": [[list(e) for e in s] for s in stages]}
+                workload_path.write_text(json.dumps(payload), encoding="utf-8")
+                budget_arg = data.PickValueInList(["1MiB", "48MiB"])
+                max_err = data.PickValueInList(["1e-4", "1e-25"])
+                out_flag = data.PickValueInList(["--json", "--plan-json"])
+                needs_key = any(d != s for stage in stages for d, s in stage)
+                expected_exit = 1 if (max_err == "1e-25" or (needs_key and budget_arg == "1MiB")) else 0
+            else:
+                slots = 8
+                budget_arg = "48MiB"
+                max_err = "1e-4"
+                out_flag = "--json"
+                expected_exit = 2
+                workload_path.write_text(data.ConsumeUnicodeNoSurrogates(24), encoding="utf-8")
+            argv = [
+                "rotkey", "precision", "--slots", str(slots), "--threads", "1",
+                "--memory-budget", budget_arg, "--max-error", max_err,
+                "--workload", str(workload_path), out_flag,
             ]
         else:
             if data.ConsumeBool():
@@ -421,6 +499,10 @@ def fuzz_cli_subcommands(data):
                 if subcommand == "optimize" and error.code == 1:
                     parsed = json.loads(output.getvalue())
                     assert not parsed["feasible"]
+                elif subcommand == "precision" and error.code == 1 and "--json" in argv:
+                    parsed = json.loads(output.getvalue())
+                    assert not parsed["feasible"]
+                    assert parsed["diagnostics"] is not None
                 else:
                     assert error.code == (2 if subcommand == "optimize" else expected_exit)
                     assert output.getvalue() == ""
@@ -439,6 +521,7 @@ def fuzz_one(data):
         fuzz_joint,
         fuzz_certified_and_cross_validate,
         fuzz_cost_and_timing,
+        fuzz_precision,
         fuzz_cli,
         fuzz_cli_subcommands,
     ])

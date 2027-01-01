@@ -23,6 +23,9 @@ class PlanJsonTests(unittest.TestCase):
             (("joint", "--fast"), ()),
             (("joint", "--hoisted"), ("plan",)),
             (("joint", "--profile", str(EXAMPLES / "time-profile.json"), "--queries", "1"), ("selected", "plan")),
+            (("precision", "--max-error", "1e-6"), ("selected", "plan")),
+            (("precision", "--max-error", "1e-6", "--hoisted"), ("selected", "plan")),
+            (("precision", "--max-error", "1e-6", "--no-hoisted"), ("selected", "plan")),
             (("adaptive", "--factor", "2"), ("selected",)),
             (("certify",), ("selected",)),
         ]
@@ -30,20 +33,26 @@ class PlanJsonTests(unittest.TestCase):
             with self.subTest(args=args):
                 report = self.run_cli(*args, "--json")
                 self.assertEqual(report.returncode, 0, report.stderr)
-                selected = json.loads(report.stdout)
+                parsed = json.loads(report.stdout)
+                selected = parsed
                 for field in path:
                     selected = selected[field]
                 self.assertIn("estimate", selected)
                 self.assertIn("operations", selected)
+                expected_hoisting = (
+                    parsed["selected"]["hoisted"]
+                    if args[0] == "precision"
+                    else ("--hoisted" in args)
+                )
 
                 proc = self.run_cli(*args, "--plan-json")
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 plan = json.loads(proc.stdout)
-                self.assertIs(plan["hoisting"], "--hoisted" in args)
+                self.assertIs(plan["hoisting"], expected_hoisting)
                 self.assertEqual(plan, {
                     "format": "rotkey.plan",
                     "version": 1,
-                    "hoisting": "--hoisted" in args,
+                    "hoisting": expected_hoisting,
                     "slots": selected["slots"],
                     "layout": selected["layout"],
                     "keys": selected["keys"],
@@ -66,7 +75,7 @@ class PlanJsonTests(unittest.TestCase):
         ])
 
     def test_json_options_are_mutually_exclusive(self):
-        for args in [("joint",), ("adaptive", "--factor", "2"), ("certify",)]:
+        for args in [("joint",), ("precision", "--max-error", "1e-6"), ("adaptive", "--factor", "2"), ("certify",)]:
             with self.subTest(args=args):
                 proc = self.run_cli(*args, "--json", "--plan-json")
                 self.assertEqual(proc.returncode, 2, proc.stderr)
@@ -74,6 +83,8 @@ class PlanJsonTests(unittest.TestCase):
                 self.assertIn("--plan-json", proc.stderr)
 
     def test_infeasible_budget_emits_no_plan(self):
-        proc = self.run_cli("joint", "--plan-json", budget="1MiB")
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        self.assertEqual(proc.stdout, "")
+        for args in [("joint",), ("precision", "--max-error", "1e-6")]:
+            with self.subTest(args=args):
+                proc = self.run_cli(*args, "--plan-json", budget="1MiB")
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(proc.stdout, "")

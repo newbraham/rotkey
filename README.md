@@ -106,7 +106,7 @@ rotation-key budget stays separate.
 
 To export the selected rotations, replace `--json` with
 [`--plan-json`](docs/plan-json.md). The same versioned format works with
-`joint`, `adaptive`, and `certify`. Keep `--json` for the full report.
+`joint`, `precision`, `adaptive`, and `certify`. Keep `--json` for the full report.
 The installable [C++17 library](docs/cpp.md) (`rotkey::plan`) validates the
 plan against your input pairs and provides `pack`, `unpack`, and `stage_masks`
 without OpenFHE. The optional
@@ -129,6 +129,15 @@ when the offsets are irregular.
 ```sh
 rotkey joint --fast --slots 8 --threads 1 --memory-budget 8MiB \
   --queries 4 --workload examples/joint.json --json
+```
+
+Use [`rotkey precision`](docs/precision.md) to select `scale_bits`, layout,
+keys, rotation trees, and hoisting under memory and predicted CKKS error
+bounds while keeping the `rotkey.plan` v1 export format.
+
+```sh
+rotkey precision --slots 8 --threads 1 --memory-budget 64MiB \
+  --max-error 1e-6 --workload examples/cost.json --json
 ```
 
 Use [`rotkey joint --hoisted`](docs/hoisting.md) if your backend can share

@@ -4,18 +4,29 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from fractions import Fraction
+from functools import cache
 import math
 
-from rotkey._ckks import _validate_slots
-from rotkey.joint import JointPlan, Stage
+from rotkey._ckks import _estimate_for_keys, _validate_slots
+from rotkey._objective import rational
+from rotkey._search import MAX_STEPS
+from rotkey.fast import _candidates as _fast_candidates, _capacity
+from rotkey.hoist import _schedules as _hoist_schedules
+from rotkey.joint import JointPlan, Stage, _checked_layouts, _edges, _shape
 from rotkey.levels import (
     ChainModel,
+    CircuitStage,
+    LevelCostEstimate,
+    LevelCostModel,
     LevelSchedule,
     Transition,
     default_circuit,
+    estimate_level_cost,
     schedule_levels,
 )
+from rotkey.memory import MemoryEstimate, estimate_memory
 
 
 _KEY_SWITCH_MODES = ("hybrid", "single_prime")
@@ -450,4 +461,500 @@ def estimate_error(
         mask_error=total_mask,
         rescale_error=total_rescale,
         transition_error=total_trans,
+    )
+
+
+def _json_safe(value: object) -> object:
+    if isinstance(value, Fraction):
+        return str(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+@dataclass(frozen=True)
+class PrecisionChoice:
+    """One feasible plan on the (cost, key RSS, peak bytes, max error) frontier."""
+
+    plan: JointPlan
+    scale_bits: int
+    hoisted: bool
+    strategy: str
+    setup_cost: Fraction
+    query_cost: Fraction
+    total_cost: Fraction
+    level_cost: LevelCostEstimate
+    memory: MemoryEstimate
+    precision: PrecisionEstimate
+
+
+@dataclass(frozen=True)
+class PrecisionDiagnostics:
+    """Structured explanation returned when no candidate satisfies all constraints."""
+
+    reason: str
+    message: str
+    best_achievable_error: float | None
+    best_scale_bits: int | None
+    bit_shortfall: float | None
+    evaluated_candidates: int
+    rejected_by_memory: int
+    rejected_by_intermediate: int
+    rejected_by_depth: int
+    rejected_by_headroom: int
+    rejected_by_error: int
+
+
+@dataclass(frozen=True)
+class PrecisionResult:
+    """Selected plan, Pareto frontier, and diagnostics for optimize_precision."""
+
+    feasible: bool
+    selected: PrecisionChoice | None
+    frontier: tuple[PrecisionChoice, ...]
+    max_error: float
+    memory_budget: int
+    intermediate_budget: int | None
+    queries: int
+    scale_bits_tried: tuple[int, ...]
+    profile: ErrorProfile
+    diagnostics: PrecisionDiagnostics | None
+
+    def to_dict(self) -> dict:
+        return _json_safe(asdict(self))  # type: ignore[return-value]
+
+
+def _dominates_4d(a: tuple, b: tuple) -> bool:
+    return a[0] <= b[0] and a[1] <= b[1] and a[2] <= b[2] and a[3] <= b[3]
+
+
+def _has_shared_parent(trees: tuple[Stage, ...]) -> bool:
+    for stage in trees:
+        counts = Counter(parent for _, parent, _ in stage.steps)
+        if any(count > 1 for count in counts.values()):
+            return True
+    return False
+
+
+def _trees_used_keys(trees: tuple[Stage, ...]) -> tuple[int, ...]:
+    return tuple(sorted({key for stage in trees for _, _, key in stage.steps}))
+
+
+def _regime_candidates(
+    slots: int,
+    layouts: tuple[tuple[int, ...], ...],
+    edges: list[list[tuple[int, int]]],
+    est_for,
+    memory_budget: int,
+    stage_rot_prices: tuple[int, ...],
+    max_candidates: int | None,
+) -> tuple[list[tuple[tuple[int, ...], tuple[Stage, ...], str]], int]:
+    collected: list[tuple[tuple[int, ...], tuple[Stage, ...], str]] = []
+    seen: set[tuple[tuple[int, ...], tuple[Stage, ...]]] = set()
+    rejected_by_memory = 0
+    for layout in layouts:
+        groups = tuple(
+            tuple(sorted({(layout[s] - layout[d]) % slots for d, s in stage}))
+            for stage in edges
+        )
+        targets = set().union(*groups) - {0}
+        capacity = _capacity(targets, est_for, memory_budget)
+        if targets and capacity == 0:
+            rejected_by_memory += 1
+            continue
+
+        local_candidates: list[tuple[tuple[Stage, ...], str]] = []
+        if not targets:
+            local_candidates.append((tuple(Stage(g, ()) for g in groups), "direct"))
+        else:
+            minimum = tuple(len(g) - (0 in g) for g in groups)
+            fallback_keys: tuple[int, ...] = ()
+            best_calls: int | None = None
+            for used, calls, trees_iter in _fast_candidates(
+                slots, groups, targets, capacity, minimum, stage_rot_prices,
+            ):
+                total_calls = sum(calls)
+                if total_calls > MAX_STEPS:
+                    continue
+                trees = tuple(trees_iter)
+                if best_calls is None or total_calls < best_calls:
+                    best_calls = total_calls
+                    fallback_keys = _trees_used_keys(trees)
+                local_candidates.append((trees, "fast"))
+
+            calls_hint = sum(minimum)
+            if calls_hint >= 2 and calls_hint <= MAX_STEPS:
+                for trees in _hoist_schedules(
+                    slots, groups, targets, capacity, calls_hint, fallback_keys,
+                ):
+                    local_candidates.append((trees, "hoist"))
+
+        for trees, strategy in local_candidates:
+            marker = (layout, trees)
+            if marker in seen:
+                continue
+            ops = sum(len(stage.steps) for stage in trees)
+            if ops > MAX_STEPS:
+                continue
+            keys = _trees_used_keys(trees)
+            if est_for(len(keys)).rss_bytes > memory_budget:
+                rejected_by_memory += 1
+                continue
+            seen.add(marker)
+            collected.append((layout, trees, strategy))
+            if max_candidates is not None and len(collected) >= max_candidates:
+                return collected, rejected_by_memory
+    return collected, rejected_by_memory
+
+
+def optimize_precision(
+    slots: int,
+    shape: tuple[int, int],
+    stages: Iterable[Iterable[tuple[int, int]]],
+    *,
+    memory_budget: int,
+    max_error: float,
+    depth: int | None = None,
+    scale_bits: int | None = None,
+    scale_range: tuple[int, int] | None = None,
+    first_mod_bits: int = 60,
+    ring_dimension: int | None = None,
+    threads: int | None = None,
+    queries: int = 1,
+    intermediate_budget: int | None = None,
+    layouts: Iterable[Iterable[int]] | None = None,
+    circuit: Iterable[CircuitStage] | None = None,
+    profile: ErrorProfile | None = None,
+    backend: str | None = None,
+    input_bound: float = 1.0,
+    stage_signals: Iterable[StageSignal] | None = None,
+    hoisted: bool | None = None,
+    cost_model: LevelCostModel = LevelCostModel(),
+    key_weight: int | float | Fraction = 1,
+    max_candidates: int | None = None,
+) -> PrecisionResult:
+    """Choose scale_bits, layout, keys, trees, and hoisting under memory and error bounds."""
+    rows, cols = _shape(slots, shape)
+    edges = _edges(rows * cols, stages, regular_cols=cols if layouts is None else None)
+
+    if type(memory_budget) is not int:
+        raise TypeError("memory_budget must be an integer number of bytes")
+    if memory_budget < 0:
+        raise ValueError("memory_budget must be nonnegative")
+    if intermediate_budget is not None:
+        if type(intermediate_budget) is not int:
+            raise TypeError("intermediate_budget must be an integer number of bytes")
+        if intermediate_budget < 0:
+            raise ValueError("intermediate_budget must be nonnegative")
+    if isinstance(max_error, bool) or not isinstance(max_error, (int, float)):
+        raise TypeError("max_error must be a finite positive number")
+    max_err = float(max_error)
+    if not math.isfinite(max_err) or max_err <= 0.0:
+        raise ValueError("max_error must be a finite positive number")
+    _require_int("queries", queries, minimum=1)
+    if max_candidates is not None:
+        _require_int("max_candidates", max_candidates, minimum=1)
+    _require_int("first_mod_bits", first_mod_bits, minimum=14)
+    if first_mod_bits > 61:
+        raise ValueError("first_mod_bits must be at most 61")
+    bound = _require_nonneg_real("input_bound", input_bound)
+    if hoisted is not None and type(hoisted) is not bool:
+        raise TypeError("hoisted must be a bool or None")
+    if not isinstance(cost_model, LevelCostModel):
+        raise TypeError("cost_model must be a LevelCostModel")
+    key_w = rational(key_weight)
+    if key_w < 0:
+        raise ValueError("key_weight must be nonnegative")
+
+    if profile is not None and backend is not None:
+        raise ValueError("specify either profile or backend, not both")
+    if profile is None:
+        profile = default_error_profile("openfhe" if backend is None else backend)
+    elif not isinstance(profile, ErrorProfile):
+        raise TypeError("profile must be an ErrorProfile or None")
+
+    if scale_bits is not None and scale_range is not None:
+        raise ValueError("specify either scale_bits or scale_range, not both")
+    fixed_scale = scale_bits is not None
+    if scale_bits is not None:
+        _require_int("scale_bits", scale_bits, minimum=14)
+        if scale_bits > 59:
+            raise ValueError("scale_bits must be at most 59")
+        candidate_scales = (scale_bits,)
+    elif scale_range is not None:
+        if not isinstance(scale_range, (tuple, list)) or len(scale_range) != 2:
+            raise TypeError("scale_range must be a (low, high) pair of integers")
+        low, high = scale_range
+        _require_int("scale_range[0]", low, minimum=14)
+        _require_int("scale_range[1]", high, minimum=14)
+        if low > high or high > 59:
+            raise ValueError("scale_range must satisfy 14 <= low <= high <= 59")
+        candidate_scales = tuple(range(low, high + 1))
+    else:
+        upper = min(59, first_mod_bits - 1)
+        if upper < 20:
+            candidate_scales = (max(14, upper),)
+        else:
+            candidate_scales = tuple(range(20, upper + 1))
+
+    if circuit is None:
+        circuit_stages = default_circuit(len(edges))
+    else:
+        circuit_stages = tuple(circuit)
+        if len(circuit_stages) != len(edges):
+            raise ValueError("circuit stage count does not match workload stage count")
+        if any(not isinstance(st, CircuitStage) for st in circuit_stages):
+            raise TypeError("circuit must contain CircuitStage instances")
+
+    if depth is None:
+        resolved_depth = max(1, sum(st.mask_levels + st.after.consumed_levels for st in circuit_stages))
+    else:
+        resolved_depth = _require_int("depth", depth, minimum=0)
+
+    if stage_signals is None:
+        raw_signals = tuple(StageSignal() for _ in edges)
+    else:
+        raw_signals = tuple(stage_signals)
+        if len(raw_signals) != len(edges):
+            raise ValueError("stage_signals length must match workload stage count")
+        if any(not isinstance(sig, StageSignal) for sig in raw_signals):
+            raise TypeError("stage_signals must contain StageSignal instances")
+
+    effective_signals = tuple(
+        StageSignal(
+            mask_l1_norm=sig.mask_l1_norm,
+            offset_norms=sig.offset_norms,
+            max_output_abs=sig.max_output_abs if sig.max_output_abs is not None else st.max_output_abs,
+            poly_lipschitz=sig.poly_lipschitz,
+            after=sig.after if sig.after is not None else st.after,
+        )
+        for sig, st in zip(raw_signals, circuit_stages, strict=True)
+    )
+
+    layout_list = tuple(_checked_layouts(slots, rows, cols, layouts))
+    if not layout_list:
+        raise ValueError("provide at least one layout")
+
+    regimes: dict[tuple[int, int, int, int], list[int]] = {}
+    last_error: ValueError | None = None
+    for sb in candidate_scales:
+        try:
+            est0 = _estimate_for_keys(slots, 0, resolved_depth, sb, ring_dimension, threads)
+        except ValueError as error:
+            if fixed_scale:
+                raise
+            last_error = error
+            continue
+        key = (est0.ring_dimension, est0.q_limbs, est0.p_limbs, est0.digits)
+        regimes.setdefault(key, []).append(sb)
+    if not regimes:
+        assert last_error is not None
+        raise last_error
+
+    schedules = {
+        sb: schedule_levels(
+            ChainModel(
+                depth=resolved_depth,
+                scale_bits=sb,
+                first_mod_bits=first_mod_bits,
+                scaling_mode=profile.scaling_mode,
+            ),
+            circuit_stages,
+        )
+        for scales in regimes.values()
+        for sb in scales
+    }
+    scales_tried = tuple(sorted(schedules))
+
+    frontier: dict[tuple, PrecisionChoice] = {}
+    tie_keys: dict[tuple, tuple[int, int, int]] = {}
+    evaluated = 0
+    rejected_by_memory = 0
+    rejected_by_intermediate = 0
+    rejected_by_depth = 0
+    rejected_by_headroom = 0
+    rejected_by_error = 0
+    best_valid_error: float | None = None
+    best_valid_scale: int | None = None
+
+    for (_, q_limbs, _, _), regime_scales in regimes.items():
+        rep_sb = regime_scales[0]
+
+        @cache
+        def est_for(width: int, _sb: int = rep_sb):
+            return _estimate_for_keys(slots, width, resolved_depth, _sb, ring_dimension, threads)
+
+        rep_sched = schedules[rep_sb]
+        stage_rot_prices = tuple(max(1, q_limbs - st.input_level) for st in rep_sched.stages)
+        regime_plans, mem_rejects = _regime_candidates(
+            slots, layout_list, edges, est_for, memory_budget, stage_rot_prices, max_candidates,
+        )
+        rejected_by_memory += mem_rejects
+
+        for layout, trees, strategy in regime_plans:
+            keys = _trees_used_keys(trees)
+            ops = sum(len(stage.steps) for stage in trees)
+            base_est = est_for(len(keys))
+            hoist_modes = (
+                (hoisted,)
+                if hoisted is not None
+                else ((False, True) if _has_shared_parent(trees) else (False,))
+            )
+            cached_memory: MemoryEstimate | None = None
+
+            for sb in regime_scales:
+                sched = schedules[sb]
+                for h_mode in hoist_modes:
+                    evaluated += 1
+                    if not sched.feasible:
+                        if any(v.kind == "depth_exceeded" for v in sched.violations):
+                            rejected_by_depth += 1
+                        else:
+                            rejected_by_headroom += 1
+                        continue
+                    if cached_memory is None:
+                        plan_mem = JointPlan(slots, layout, keys, base_est, ops, trees)
+                        cached_memory = estimate_memory(plan_mem, schedule=sched)
+                    if intermediate_budget is not None and cached_memory.peak_bytes > intermediate_budget:
+                        rejected_by_intermediate += 1
+                        continue
+                    plan_sb = JointPlan(slots, layout, keys, replace(base_est, scale_bits=sb), ops, trees)
+                    prec = estimate_error(
+                        plan_sb,
+                        schedule=sched,
+                        profile=profile,
+                        input_bound=bound,
+                        stage_signals=effective_signals,
+                        hoisted=h_mode,
+                    )
+                    if not prec.feasible:
+                        if prec.infeasibility_reason == "depth_exceeded":
+                            rejected_by_depth += 1
+                        elif prec.infeasibility_reason == "integer_headroom":
+                            rejected_by_headroom += 1
+                        else:
+                            rejected_by_error += 1
+                        continue
+                    if prec.max_error > max_err:
+                        rejected_by_error += 1
+                        if best_valid_error is None or prec.max_error < best_valid_error:
+                            best_valid_error = prec.max_error
+                            best_valid_scale = sb
+                        continue
+
+                    level_cost = estimate_level_cost(plan_sb, sched, model=cost_model, hoisted=h_mode)
+                    ring_factor = Fraction(plan_sb.estimate.ring_dimension, 8192)
+                    setup_cost = (
+                        key_w * ring_factor * len(keys)
+                        * plan_sb.estimate.digits * (plan_sb.estimate.q_limbs + plan_sb.estimate.p_limbs)
+                    )
+                    query_cost = ring_factor * level_cost.total
+                    total_cost = setup_cost + queries * query_cost
+                    point = (total_cost, plan_sb.estimate.rss_bytes, cached_memory.peak_bytes, prec.max_error)
+                    tie = (len(keys), ops, int(h_mode))
+                    if point in frontier:
+                        if tie < tie_keys[point]:
+                            frontier[point] = PrecisionChoice(
+                                plan=plan_sb,
+                                scale_bits=sb,
+                                hoisted=h_mode,
+                                strategy=strategy,
+                                setup_cost=setup_cost,
+                                query_cost=query_cost,
+                                total_cost=total_cost,
+                                level_cost=level_cost,
+                                memory=cached_memory,
+                                precision=prec,
+                            )
+                            tie_keys[point] = tie
+                        continue
+                    if any(_dominates_4d(existing, point) for existing in frontier):
+                        continue
+                    for existing in [p for p in frontier if _dominates_4d(point, p)]:
+                        del frontier[existing]
+                        del tie_keys[existing]
+                    frontier[point] = PrecisionChoice(
+                        plan=plan_sb,
+                        scale_bits=sb,
+                        hoisted=h_mode,
+                        strategy=strategy,
+                        setup_cost=setup_cost,
+                        query_cost=query_cost,
+                        total_cost=total_cost,
+                        level_cost=level_cost,
+                        memory=cached_memory,
+                        precision=prec,
+                    )
+                    tie_keys[point] = tie
+
+    if frontier:
+        choices = tuple(frontier[point] for point in sorted(frontier))
+        return PrecisionResult(
+            feasible=True,
+            selected=choices[0],
+            frontier=choices,
+            max_error=max_err,
+            memory_budget=memory_budget,
+            intermediate_budget=intermediate_budget,
+            queries=queries,
+            scale_bits_tried=scales_tried,
+            profile=profile,
+            diagnostics=None,
+        )
+
+    bit_shortfall: float | None = None
+    if best_valid_error is not None:
+        reason = "max_error_exceeded"
+        bit_shortfall = math.log2(best_valid_error / max_err)
+        message = (
+            f"best achievable error {best_valid_error:.3e} at scale_bits={best_valid_scale} "
+            f"exceeds max_error {max_err:.3e} by {bit_shortfall:.2f} bits"
+        )
+    elif rejected_by_depth:
+        reason = "depth_exceeded"
+        message = f"depth {resolved_depth} is insufficient for the circuit stages"
+    elif rejected_by_memory:
+        reason = "memory_budget"
+        message = f"no candidate rotation plan fits memory_budget {memory_budget} bytes"
+    elif rejected_by_intermediate:
+        reason = "intermediate_budget"
+        message = f"no candidate plan fits intermediate_budget {intermediate_budget} bytes"
+    elif rejected_by_headroom:
+        reason = "integer_headroom"
+        message = "no candidate scale_bits satisfies integer headroom constraints"
+    elif rejected_by_error:
+        reason = "error_overflow"
+        message = "predicted CKKS error overflowed for every candidate"
+    else:
+        reason = "step_limit"
+        message = "no candidate fits the explicit planning step limit"
+
+    diagnostics = PrecisionDiagnostics(
+        reason=reason,
+        message=message,
+        best_achievable_error=best_valid_error,
+        best_scale_bits=best_valid_scale,
+        bit_shortfall=bit_shortfall,
+        evaluated_candidates=evaluated,
+        rejected_by_memory=rejected_by_memory,
+        rejected_by_intermediate=rejected_by_intermediate,
+        rejected_by_depth=rejected_by_depth,
+        rejected_by_headroom=rejected_by_headroom,
+        rejected_by_error=rejected_by_error,
+    )
+    return PrecisionResult(
+        feasible=False,
+        selected=None,
+        frontier=(),
+        max_error=max_err,
+        memory_budget=memory_budget,
+        intermediate_budget=intermediate_budget,
+        queries=queries,
+        scale_bits_tried=scales_tried,
+        profile=profile,
+        diagnostics=diagnostics,
     )

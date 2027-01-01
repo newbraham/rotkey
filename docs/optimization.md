@@ -246,7 +246,9 @@ status `2` for invalid arguments.
 Allow at least $2s-1$ levels of depth
 for $s$ stages with a square between stages. Use the
 [cost planner](cost.md) for a timing profile, an intermediate memory
-budget or an explicit candidate limit.
+budget or an explicit candidate limit. Use the
+[precision planner](precision.md) to select `scale_bits` and rotation trees
+under a predicted CKKS absolute error bound.
 
 ### Run the two-row example with OpenFHE
 
