@@ -12,6 +12,8 @@ MODES = [
     ["joint", "--fast"],
     ["joint", "--hoisted", "--queries", "8"],
     ["joint", "--profile", "examples/time-profile.json", "--queries", "1"],
+    ["precision", "--max-error", "1e-6"],
+    ["precision", "--max-error", "1e-6", "--hoisted"],
     ["adaptive", "--factor", "2"],
     ["certify"],
 ]

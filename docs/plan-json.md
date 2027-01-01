@@ -2,8 +2,8 @@
 
 `--plan-json` writes one selected rotation schedule to standard output.
 Use it with `joint` (including `--fast`, `--hoisted`, and `--profile`),
-`adaptive`, or `certify`. Use `--json` separately for the planner's report,
-including any estimates or stability guarantees.
+`precision`, `adaptive`, or `certify`. Use `--json` separately for the
+planner's report, including any estimates or stability guarantees.
 
 ```sh
 rotkey joint --hoisted --slots 8 --threads 1 --memory-budget 64MiB \
@@ -34,7 +34,7 @@ Both rotations in this [workload](../examples/cost.json) use the same input.
 | `slots` | Cyclic rotation period, a power of two of at least 2. |
 | `layout` | Slot for each logical item in row-major order. Slots must be distinct. |
 | `keys` | Distinct signed rotation indices shared by all stages. An identity-only plan uses `[]`. |
-| `hoisting` | `true` for `joint --hoisted`. Share a decomposition for each parent with multiple children in the same stage. Otherwise use ordinary rotations. |
+| `hoisting` | `true` when hoisting is enabled (such as `joint --hoisted`, or `precision` when it selects hoisting). Share a decomposition for each parent with multiple children in the same stage. Otherwise use ordinary rotations. |
 | `stages` | One entry per input ciphertext in workload order. Each stage starts with its own input at offset 0. |
 | `stages[].offsets` | Distinct output offsets. Zero requests the original input without a rotation. |
 | `stages[].steps` | Ordered triples `[child, parent, key]`. An identity stage has no steps. |

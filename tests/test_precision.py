@@ -9,13 +9,17 @@ from examples.calibrate_error import fit_error_profile, observations_from_summar
 from rotkey._ckks import _estimate_for_keys
 from rotkey.joint import JointPlan, Stage
 from rotkey.levels import ChainModel, CircuitStage, Transition, default_circuit, schedule_levels
+from rotkey.memory import estimate_memory
 from rotkey.precision import (
     ErrorProfile,
+    PrecisionResult,
     StageSignal,
     default_error_profile,
     estimate_error,
+    optimize_precision,
     stage_tree_depths,
 )
+from tests._helpers import dominates
 
 
 def _make_plan(slots: int, depth: int, scale_bits: int, stages: tuple[Stage, ...]) -> JointPlan:
@@ -191,3 +195,246 @@ class PrecisionTests(unittest.TestCase):
             loaded = ErrorProfile.from_dict(json.loads(out.read_text(encoding="utf-8")))
             self.assertEqual(loaded.backend, "seal")
             self.assertEqual(loaded.safety_factor, 2.5)
+
+
+class OptimizePrecisionTests(unittest.TestCase):
+    def _verify_choice(self, result: PrecisionResult, stages, memory_budget: int, intermediate_budget=None):
+        self.assertTrue(result.feasible)
+        self.assertIsNotNone(result.selected)
+        self.assertIsNone(result.diagnostics)
+        self.assertEqual(result.selected, result.frontier[0])
+        points = []
+        for choice in result.frontier:
+            self.assertLessEqual(choice.plan.estimate.rss_bytes, memory_budget)
+            self.assertLessEqual(choice.precision.max_error, result.max_error)
+            self.assertTrue(choice.precision.feasible)
+            self.assertEqual(choice.scale_bits, choice.plan.estimate.scale_bits)
+            mem = estimate_memory(choice.plan, schedule=choice.precision.schedule)
+            self.assertEqual(choice.memory, mem)
+            if intermediate_budget is not None:
+                self.assertLessEqual(mem.peak_bytes, intermediate_budget)
+            slots = choice.plan.slots
+            layout = choice.plan.layout
+            def rotate(values, key):
+                shift = key % slots
+                return values[shift:] + values[:shift]
+            for stage, edges in zip(choice.plan.stages, stages, strict=True):
+                expected = {(layout[src] - layout[dst]) % slots for dst, src in edges}
+                for shift, values in stage.rotations(tuple(range(slots)), rotate):
+                    expected.remove(shift)
+                    self.assertEqual(values, tuple((i + shift) % slots for i in range(slots)))
+                self.assertFalse(expected)
+            points.append((
+                choice.total_cost,
+                choice.plan.estimate.rss_bytes,
+                choice.memory.peak_bytes,
+                choice.precision.max_error,
+            ))
+        self.assertEqual(points, sorted(points))
+        for i, left in enumerate(points):
+            for j, right in enumerate(points):
+                if i != j:
+                    self.assertFalse(dominates(left, right))
+
+        encoded = json.dumps(result.to_dict(), allow_nan=False)
+        parsed = json.loads(encoded)
+        self.assertTrue(parsed["feasible"])
+        self.assertEqual(parsed["selected"]["scale_bits"], result.selected.scale_bits)
+
+    def test_automatic_scale_reduction_ring_p_limbs_and_headroom(self):
+        stages = [[(0, 1), (0, 3)]]
+        # 1. Lower scale_bits shrinks ring dimension from 32768 to 16384 at depth 5.
+        ring_res = optimize_precision(
+            16, (1, 4), stages,
+            memory_budget=256 * 1024**2, max_error=1e-4,
+            depth=5, scale_range=(30, 50), threads=1,
+        )
+        self._verify_choice(ring_res, stages, 256 * 1024**2)
+        self.assertEqual(ring_res.selected.scale_bits, 35)
+        self.assertEqual(ring_res.selected.plan.estimate.ring_dimension, 16384)
+        self.assertIn(50, {c.scale_bits for c in ring_res.frontier})
+
+        # 2. Lower scale_bits reduces p_limbs from 3 to 2 at depth 3.
+        plimb_res = optimize_precision(
+            16, (1, 4), stages,
+            memory_budget=256 * 1024**2, max_error=1e-2,
+            depth=3, scale_range=(25, 50), threads=1,
+        )
+        self._verify_choice(plimb_res, stages, 256 * 1024**2)
+        self.assertLessEqual(plimb_res.selected.scale_bits, 27)
+        self.assertEqual(plimb_res.selected.plan.estimate.p_limbs, 2)
+
+        # 3. High input magnitude rejects scale_bits=50 and picks a lower headroom-safe scale.
+        one_edge = [[(0, 1)]]
+        headroom_res = optimize_precision(
+            16, (1, 4), one_edge,
+            memory_budget=256 * 1024**2, max_error=1e-3,
+            depth=2, scale_range=(35, 50), input_bound=200.0,
+            stage_signals=(StageSignal(mask_l1_norm=4.0),), threads=1,
+        )
+        self._verify_choice(headroom_res, one_edge, 256 * 1024**2)
+        self.assertLess(headroom_res.selected.scale_bits, 50)
+
+    def test_precision_upgrades_tree_on_cost_example(self):
+        cost_path = Path(__file__).resolve().parents[1] / "examples" / "cost.json"
+        cost = json.loads(cost_path.read_text(encoding="utf-8"))
+        loose = optimize_precision(
+            8, tuple(cost["shape"]), cost["stages"], layouts=cost["layouts"],
+            memory_budget=64 * 1024**2, max_error=1e-6, scale_bits=50, queries=1, threads=1,
+        )
+        self._verify_choice(loose, cost["stages"], 64 * 1024**2)
+        self.assertEqual(loose.selected.plan.keys, (1,))
+        self.assertEqual(loose.selected.plan.operations, 3)
+
+        tight = optimize_precision(
+            8, tuple(cost["shape"]), cost["stages"], layouts=cost["layouts"],
+            memory_budget=64 * 1024**2, max_error=3.5e-11, scale_bits=50, queries=1, threads=1,
+        )
+        self._verify_choice(tight, cost["stages"], 64 * 1024**2)
+        self.assertEqual(tight.selected.plan.keys, (1, 3))
+        self.assertEqual(tight.selected.plan.operations, 2)
+
+    def test_infeasibility_diagnostics_all_reasons(self):
+        stages = [[(0, 1), (0, 3)]]
+        err_res = optimize_precision(
+            8, (1, 4), stages,
+            memory_budget=64 * 1024**2, max_error=1e-20, scale_bits=50, threads=1,
+        )
+        self.assertFalse(err_res.feasible)
+        self.assertIsNone(err_res.selected)
+        self.assertEqual(err_res.frontier, ())
+        self.assertEqual(err_res.diagnostics.reason, "max_error_exceeded")
+        self.assertIsNotNone(err_res.diagnostics.best_achievable_error)
+        self.assertEqual(err_res.diagnostics.best_scale_bits, 50)
+        self.assertGreater(err_res.diagnostics.bit_shortfall, 0.0)
+        json.dumps(err_res.to_dict(), allow_nan=False)
+
+        two_stage = [[(0, 1)], [(0, 1)]]
+        depth_res = optimize_precision(
+            8, (1, 4), two_stage,
+            memory_budget=64 * 1024**2, max_error=1.0, depth=1, scale_bits=50, threads=1,
+        )
+        self.assertFalse(depth_res.feasible)
+        self.assertEqual(depth_res.diagnostics.reason, "depth_exceeded")
+
+        head_res = optimize_precision(
+            8, (1, 4), stages,
+            memory_budget=64 * 1024**2, max_error=1.0, depth=2,
+            scale_bits=50, first_mod_bits=50, threads=1,
+        )
+        self.assertFalse(head_res.feasible)
+        self.assertEqual(head_res.diagnostics.reason, "integer_headroom")
+
+        mem_res = optimize_precision(
+            8, (1, 4), stages,
+            memory_budget=1024, max_error=1.0, depth=2, scale_bits=50, threads=1,
+        )
+        self.assertFalse(mem_res.feasible)
+        self.assertEqual(mem_res.diagnostics.reason, "memory_budget")
+
+        int_res = optimize_precision(
+            8, (1, 4), stages,
+            memory_budget=64 * 1024**2, intermediate_budget=1,
+            max_error=1.0, depth=2, scale_bits=50, threads=1,
+        )
+        self.assertFalse(int_res.feasible)
+        self.assertEqual(int_res.diagnostics.reason, "intermediate_budget")
+
+    def test_hoisted_identity_and_custom_poly_circuit(self):
+        stages = [[(0, 1), (0, 3)]]
+        for mode in (None, True, False):
+            with self.subTest(hoisted=mode):
+                res = optimize_precision(
+                    8, (1, 4), stages,
+                    memory_budget=64 * 1024**2, max_error=1e-6,
+                    scale_bits=50, hoisted=mode, threads=1,
+                )
+                self._verify_choice(res, stages, 64 * 1024**2)
+                if mode is not None:
+                    self.assertIs(res.selected.hoisted, mode)
+
+        ident = optimize_precision(
+            8, (1, 4), [[(0, 0)]],
+            memory_budget=0, max_error=1e-6, scale_bits=50, threads=1,
+        )
+        self._verify_choice(ident, [[(0, 0)]], 0)
+        self.assertEqual(ident.selected.plan.keys, ())
+        self.assertEqual(ident.selected.plan.operations, 0)
+
+        poly_stages = [[(0, 1)], [(0, 1)]]
+        poly_res = optimize_precision(
+            16, (1, 4), poly_stages,
+            memory_budget=128 * 1024**2, max_error=1e-4,
+            scale_bits=50,
+            circuit=(CircuitStage(after=Transition.poly(3)), CircuitStage(after=Transition.none())),
+            stage_signals=(StageSignal(mask_l1_norm=1.0, poly_lipschitz=3.0), StageSignal(mask_l1_norm=1.0)),
+            threads=1,
+        )
+        self._verify_choice(poly_res, poly_stages, 128 * 1024**2)
+        self.assertEqual(poly_res.selected.precision.schedule.total_levels, 4)
+
+    def test_validation_errors(self):
+        stages = [[(0, 1)]]
+        with self.assertRaises(ValueError):
+            optimize_precision(8, (1, 4), stages, memory_budget=64 * 1024**2, max_error=1e-6, scale_bits=50, scale_range=(30, 50))
+        with self.assertRaises(ValueError):
+            optimize_precision(8, (1, 4), stages, memory_budget=64 * 1024**2, max_error=1e-6, backend="openfhe", profile=default_error_profile("openfhe"))
+        with self.assertRaises(ValueError):
+            optimize_precision(8, (1, 4), stages, memory_budget=64 * 1024**2, max_error=0.0)
+        with self.assertRaises(ValueError):
+            optimize_precision(8, (1, 4), stages, memory_budget=64 * 1024**2, max_error=1e-6, scale_range=(50, 30))
+
+    def test_cli_json_text_plan_json_profile_and_exit_codes(self):
+        workload = Path(__file__).resolve().parents[1] / "examples" / "cost.json"
+        base_cmd = [
+            sys.executable, "-m", "rotkey", "precision",
+            "--slots", "8", "--threads", "1",
+            "--memory-budget", "64MiB", "--workload", str(workload),
+        ]
+
+        ok_json = subprocess.run([*base_cmd, "--max-error", "1e-6", "--json"], capture_output=True, text=True)
+        self.assertEqual(ok_json.returncode, 0, ok_json.stderr)
+        payload = json.loads(ok_json.stdout)
+        self.assertTrue(payload["feasible"])
+        self.assertIn("selected", payload)
+
+        ok_text = subprocess.run([*base_cmd, "--max-error", "1e-6"], capture_output=True, text=True)
+        self.assertEqual(ok_text.returncode, 0, ok_text.stderr)
+        for label in ("Scale bits:", "Ring dimension:", "Predicted max error:", "Frontier:"):
+            self.assertIn(label, ok_text.stdout)
+
+        ok_plan = subprocess.run([*base_cmd, "--max-error", "1e-6", "--plan-json"], capture_output=True, text=True)
+        self.assertEqual(ok_plan.returncode, 0, ok_plan.stderr)
+        exported = json.loads(ok_plan.stdout)
+        self.assertEqual(exported["format"], "rotkey.plan")
+        self.assertEqual(exported["version"], 1)
+
+        with TemporaryDirectory() as tmp:
+            prof_path = Path(tmp) / "profile.json"
+            prof_path.write_text(json.dumps(default_error_profile("seal").to_dict()), encoding="utf-8")
+            with_prof = subprocess.run(
+                [*base_cmd, "--max-error", "1e-4", "--error-profile", str(prof_path), "--json"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(with_prof.returncode, 0, with_prof.stderr)
+            self.assertEqual(json.loads(with_prof.stdout)["profile"]["backend"], "seal")
+
+        infeas_json = subprocess.run([*base_cmd, "--max-error", "1e-30", "--json"], capture_output=True, text=True)
+        self.assertEqual(infeas_json.returncode, 1)
+        self.assertNotIn("Traceback", infeas_json.stderr)
+        self.assertEqual(json.loads(infeas_json.stdout)["diagnostics"]["reason"], "max_error_exceeded")
+
+        infeas_plan = subprocess.run([*base_cmd, "--max-error", "1e-30", "--plan-json"], capture_output=True, text=True)
+        self.assertEqual(infeas_plan.returncode, 1)
+        self.assertEqual(infeas_plan.stdout, "")
+        self.assertIn("rotkey precision:", infeas_plan.stderr)
+
+        for bad_args in (
+            ("--max-error", "1e-6", "--scale-bits", "50", "--scale-range", "30:50"),
+            ("--max-error", "0"),
+            ("--max-error", "1e-6", "--scale-range", "50:30"),
+        ):
+            with self.subTest(bad_args=bad_args):
+                bad = subprocess.run([*base_cmd, *bad_args], capture_output=True, text=True)
+                self.assertEqual(bad.returncode, 2, bad.stderr)
+                self.assertNotIn("Traceback", bad.stderr)

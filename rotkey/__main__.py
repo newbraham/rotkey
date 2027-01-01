@@ -50,6 +50,16 @@ def _factor(value: str) -> Fraction:
     return _weights(value)[0]
 
 
+def _scale_range(value: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([0-9]+):([0-9]+)", value.strip())
+    if not match:
+        raise argparse.ArgumentTypeError("use LOW:HIGH such as 30:50")
+    low, high = int(match[1]), int(match[2])
+    if low < 14 or high > 59 or low > high:
+        raise argparse.ArgumentTypeError("scale range must satisfy 14 <= LOW <= HIGH <= 59")
+    return (low, high)
+
+
 def _load_joint_workload(path: Path) -> tuple[tuple[int, int], list, list | None]:
     workload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(workload, dict) or workload.keys() not in (
@@ -373,6 +383,105 @@ def _decision(command: str, argv: list[str]) -> None:
     _print_joint(result.selected)
 
 
+def _precision(argv: list[str]) -> None:
+    from rotkey.precision import ErrorProfile, optimize_precision
+
+    parser = argparse.ArgumentParser(
+        prog="rotkey precision",
+        description="Choose scale_bits, layout, keys, and rotation trees under memory and error bounds.",
+    )
+    _options(parser, joint=True)
+    parser.add_argument("--memory-budget", type=_budget, required=True, help="bytes, KiB, MiB or GiB")
+    parser.add_argument(
+        "--workload", type=Path, required=True, help="JSON object with shape, stages, and optional layouts",
+    )
+    parser.add_argument("--max-error", type=float, required=True, help="maximum allowed absolute CKKS error")
+    parser.add_argument("--scale-range", type=_scale_range, metavar="LOW:HIGH",
+                        help="inclusive scale_bits search range (default: automatic)")
+    parser.add_argument("--first-mod-bits", type=int, default=60, help="first modulus prime size (default: 60)")
+    parser.add_argument("--intermediate-budget", type=_budget, help="peak ciphertext coefficient bytes")
+    parser.add_argument("--queries", type=int, default=1, help="positive number of queries (default: 1)")
+    parser.add_argument("--input-bound", type=float, default=1.0, help="maximum input magnitude (default: 1.0)")
+    parser.add_argument("--max-candidates", type=int, help="stop after this many candidates per regime")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--backend", choices=("openfhe", "analytical", "lattigo", "seal"),
+                        help="built-in error profile backend (default: openfhe)")
+    source.add_argument("--error-profile", type=Path, help="calibrated ErrorProfile JSON file")
+    hoist_group = parser.add_mutually_exclusive_group()
+    hoist_group.add_argument("--hoisted", action="store_true", help="require hoisted evaluation")
+    hoist_group.add_argument("--no-hoisted", action="store_true", help="disable hoisted evaluation")
+    args = parser.parse_args(argv)
+    if args.scale_bits is not None and args.scale_range is not None:
+        parser.error("use either --scale-bits or --scale-range, not both")
+
+    hoisted = True if args.hoisted else (False if args.no_hoisted else None)
+    try:
+        shape, stages, layouts = _load_joint_workload(args.workload)
+        profile = None
+        if args.error_profile is not None:
+            profile = ErrorProfile.from_dict(json.loads(args.error_profile.read_text(encoding="utf-8")))
+        result = optimize_precision(
+            args.slots, shape, stages,
+            memory_budget=args.memory_budget,
+            max_error=args.max_error,
+            depth=args.depth,
+            scale_bits=args.scale_bits,
+            scale_range=args.scale_range,
+            first_mod_bits=args.first_mod_bits,
+            ring_dimension=args.ring_dimension,
+            threads=args.threads,
+            queries=args.queries,
+            intermediate_budget=args.intermediate_budget,
+            layouts=layouts,
+            profile=profile,
+            backend=args.backend,
+            input_bound=args.input_bound,
+            hoisted=hoisted,
+            max_candidates=args.max_candidates,
+        )
+    except (OSError, ValueError, TypeError) as error:
+        parser.error(str(error))
+
+    if args.plan_json:
+        if not result.feasible or result.selected is None:
+            assert result.diagnostics is not None
+            print(f"{parser.prog}: {result.diagnostics.message}", file=sys.stderr)
+            raise SystemExit(1)
+        _print_plan_json(result.selected.plan, hoisting=result.selected.hoisted)
+        return
+
+    if args.json:
+        print(json.dumps(result.to_dict(), allow_nan=False))
+        if not result.feasible:
+            raise SystemExit(1)
+        return
+
+    if not result.feasible or result.selected is None:
+        assert result.diagnostics is not None
+        diag = result.diagnostics
+        print(f"No feasible plan ({diag.reason}): {diag.message}")
+        if diag.best_achievable_error is not None:
+            print(f"Best achievable error: {diag.best_achievable_error:.3e} (scale_bits={diag.best_scale_bits})")
+        if diag.bit_shortfall is not None:
+            print(f"Bit shortfall: {diag.bit_shortfall:.2f} bits")
+        print(f"Scales tried: {result.scale_bits_tried[0]}..{result.scale_bits_tried[-1]}")
+        raise SystemExit(1)
+
+    sel = result.selected
+    print(f"Scale bits: {sel.scale_bits}")
+    print(f"Ring dimension: {sel.plan.estimate.ring_dimension}")
+    print(f"Hoisted: {sel.hoisted}")
+    print(f"Strategy: {sel.strategy}")
+    print(f"Total cost (Q={result.queries}): {float(sel.total_cost):.4f} units")
+    print(f"Setup cost: {float(sel.setup_cost):.4f} units")
+    print(f"Query cost: {float(sel.query_cost):.4f} units")
+    print(f"Predicted max error: {sel.precision.max_error:.3e} ({sel.precision.effective_bits:.2f} effective bits)")
+    print(f"Rotation-key RSS estimate: {sel.plan.estimate.rss_bytes} bytes")
+    print(f"Peak ciphertext coefficients: {sel.memory.peak_bytes} bytes")
+    print(f"Frontier: {len(result.frontier)}")
+    _print_joint(sel.plan)
+
+
 def _print_joint(result) -> None:
     print("Layout:", ", ".join(map(str, result.layout)))
     print("Keys:", ", ".join(map(str, result.keys)) or "none")
@@ -395,6 +504,9 @@ def main() -> None:
     if sys.argv[1:2] == ["joint"]:
         _joint(sys.argv[2:])
         return
+    if sys.argv[1:2] == ["precision"]:
+        _precision(sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] in ("certify", "adaptive"):
         _decision(sys.argv[1], sys.argv[2:])
         return
@@ -402,7 +514,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="rotkey",
         description="Plan rotation keys for CKKS slot rotations.",
-        epilog="See rotkey optimize --help, rotkey joint --help, rotkey adaptive --help, or rotkey certify --help.",
+        epilog=(
+            "See rotkey optimize --help, rotkey joint --help, rotkey precision --help, "
+            "rotkey adaptive --help, or rotkey certify --help."
+        ),
     )
     _options(parser)
     parser.add_argument("--radix", "--r", type=int, help="base for decomposing rotations")
