@@ -44,7 +44,7 @@ In this example, lowering `scale_bits` from 50 to 35 keeps the predicted error b
 
 ## Cost model and Pareto frontier
 
-The planner groups valid `scale_bits` values by `(ring_dimension, q_limbs, p_limbs, digits)` so each modulus regime builds candidate rotation trees once. For each feasible candidate, it computes exact `Fraction` costs using `estimate_level_cost` from `rotkey.levels`:
+The planner groups valid `scale_bits` values by `(ring_dimension, q_limbs, p_limbs, digits)` so each modulus regime builds candidate rotation trees once. It weights candidate selection by active `Q` limbs and passes those stage weights into `rotkey.hoist` schedules, including cardinal and symmetric trees for 2D stencils under tight key budgets. For each feasible candidate, it computes exact `Fraction` costs using `estimate_level_cost` from `rotkey.levels`:
 
 - `setup_cost` scales key count by `digits * (q_limbs + p_limbs)` and `ring_dimension / 8192`.
 - `query_cost` scales the limb-weighted stage cost by `ring_dimension / 8192`.

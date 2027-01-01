@@ -3,11 +3,14 @@ import random
 import unittest
 from contextlib import contextmanager
 
-from rotkey import PlanningWork, optimize
+from rotkey import PlanningWork, estimate_ckks, optimize, plan
 from rotkey import _native
 from rotkey._search import _shortest
 from rotkey.cost import optimize_cost
+from rotkey.hoist import optimize_hoisted
 from rotkey.joint import _connect, optimize_joint
+from rotkey.levels import ChainModel, default_circuit, schedule_levels
+from rotkey.precision import optimize_precision
 from rotkey.timing import PlanningTiming, StageTiming, TimeProfile
 
 
@@ -183,6 +186,37 @@ class NativePlannerDifferentialTests(unittest.TestCase):
         self.assertEqual(native_joint_work, py_joint_work)
         self.assertEqual(native_cost.selected, py_cost.selected)
         self.assertEqual(native_cost.frontier, py_cost.frontier)
+
+        # 2D 3x3 stencil and 3-stage level-weighted parity for hoist & precision.
+        stride, slots = 16, 256
+        edges_3x3 = [[(0, (r * stride + c) % slots) for r in (-1, 0, 1) for c in (-1, 0, 1)]]
+        cap4 = estimate_ckks(plan(slots, range(1, 5)), depth=2, threads=1).rss_bytes
+        ms_stages = [
+            [(0, 5), (0, 11)],
+            [(0, 1), (0, 2)],
+            [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 8), (0, 10)],
+        ]
+        cap2 = estimate_ckks(plan(32, range(1, 3)), depth=5, threads=1).rss_bytes
+        sched = schedule_levels(ChainModel(depth=5, scale_bits=50), default_circuit(3))
+
+        with planner_env("python"):
+            py_h3 = optimize_hoisted(slots, (stride, stride), edges_3x3, layouts=[range(slots)], memory_budget=cap4, queries=10, threads=1)
+            py_hms = optimize_hoisted(32, (1, 32), ms_stages, layouts=[range(32)], depth=5, memory_budget=cap2, queries=20, threads=1, schedule=sched)
+            py_p3 = optimize_precision(slots, (stride, stride), edges_3x3, layouts=[range(slots)], memory_budget=cap4, max_error=1e-6, scale_bits=50, queries=10, threads=1)
+            py_pms = optimize_precision(32, (1, 32), ms_stages, layouts=[range(32)], memory_budget=cap2, max_error=1e-4, depth=5, scale_range=(45, 50), queries=20, threads=1)
+
+        with planner_env("native"):
+            na_h3 = optimize_hoisted(slots, (stride, stride), edges_3x3, layouts=[range(slots)], memory_budget=cap4, queries=10, threads=1)
+            na_hms = optimize_hoisted(32, (1, 32), ms_stages, layouts=[range(32)], depth=5, memory_budget=cap2, queries=20, threads=1, schedule=sched)
+            na_p3 = optimize_precision(slots, (stride, stride), edges_3x3, layouts=[range(slots)], memory_budget=cap4, max_error=1e-6, scale_bits=50, queries=10, threads=1)
+            na_pms = optimize_precision(32, (1, 32), ms_stages, layouts=[range(32)], memory_budget=cap2, max_error=1e-4, depth=5, scale_range=(45, 50), queries=20, threads=1)
+
+        self.assertEqual(na_h3, py_h3)
+        self.assertEqual(na_hms, py_hms)
+        self.assertEqual(na_p3.selected, py_p3.selected)
+        self.assertEqual(na_p3.frontier, py_p3.frontier)
+        self.assertEqual(na_pms.selected, py_pms.selected)
+        self.assertEqual(na_pms.frontier, py_pms.frontier)
 
 
 if __name__ == "__main__":

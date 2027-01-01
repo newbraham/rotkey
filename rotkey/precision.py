@@ -580,9 +580,10 @@ def _regime_candidates(
                 total_calls = sum(calls)
                 if total_calls > MAX_STEPS:
                     continue
+                weighted_calls = sum(w * c for w, c in zip(stage_rot_prices, calls, strict=True))
                 trees = tuple(trees_iter)
-                if best_calls is None or total_calls < best_calls:
-                    best_calls = total_calls
+                if best_calls is None or weighted_calls < best_calls:
+                    best_calls = weighted_calls
                     fallback_keys = _trees_used_keys(trees)
                 local_candidates.append((trees, "fast"))
 
@@ -590,6 +591,7 @@ def _regime_candidates(
             if calls_hint >= 2 and calls_hint <= MAX_STEPS:
                 for trees in _hoist_schedules(
                     slots, groups, targets, capacity, calls_hint, fallback_keys,
+                    stage_weights=stage_rot_prices,
                 ):
                     local_candidates.append((trees, "hoist"))
 

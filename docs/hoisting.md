@@ -91,9 +91,40 @@ budget. Use `itertools.islice(layouts, limit)` to search a smaller subset.
 
 The search compares a [fast plan](optimization.md#planning-without-a-timing-profile),
 direct rotations where feasible, and trees that spend part of the key
-budget on shortcuts. It tries both traversal directions, doubling the
-key limit up to the available capacity. For at most 128 nonzero stage
-targets under a binding key limit, it also tries reconnecting popular
-keys and the initial plan's keys with one extra step per stage.
-This heuristic can miss better trees. The [stability check](adaptive.md)
+budget on shortcuts. It tries forward, reverse, and symmetric traversal
+directions, doubling the key limit up to the available capacity. For at
+most 128 nonzero stage targets under a binding key limit, it also tries
+reconnecting weighted popular keys, cardinal and symmetric key pairs for
+2D stencils, and the initial plan's keys with bounded spare steps per
+stage. This heuristic can miss better trees. The [stability check](adaptive.md)
 uses a different objective and cannot certify this score.
+
+## Weight stages by active CKKS limbs
+
+In multi-stage circuits, earlier stages run with more active `Q` limbs
+than later stages. Pass a `LevelSchedule` to `optimize_hoisted` or add
+`--level-weighted` to `rotkey joint --hoisted` to scale each stage's
+query cost by `input_limbs / q_limbs`.
+
+```sh
+rotkey joint --hoisted --level-weighted --slots 16 --depth 3 \
+  --threads 1 --memory-budget 64MiB --queries 8 \
+  --workload examples/cost.json --json
+```
+
+```python
+from rotkey.hoist import optimize_hoisted
+from rotkey.levels import ChainModel, default_circuit, schedule_levels
+
+schedule = schedule_levels(ChainModel(depth=3, scale_bits=50), default_circuit(2))
+choice = optimize_hoisted(
+	16, (1, 16), [[(0, 1), (0, 3)], [(0, 2)]],
+	depth=3, memory_budget=64 * 1024**2, queries=8, threads=1,
+	schedule=schedule,
+)
+```
+
+With a `schedule`, `optimize_hoisted` checks that the schedule is
+feasible and matches `depth`, `scale_bits`, and the stage count.
+`--level-weighted` requires `--hoisted` and uses the default
+square-transition circuit.
