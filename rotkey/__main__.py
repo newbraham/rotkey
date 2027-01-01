@@ -196,12 +196,22 @@ def _cost_plan(args, shape, stages, layouts):
 
 def _hoisted_plan(args, shape, stages, layouts):
     from rotkey.hoist import HoistPrices, optimize_hoisted
+    from rotkey.levels import ChainModel, default_circuit, schedule_levels
 
     queries = 1 if args.queries is None else args.queries
     prices = HoistPrices() if args.hoist_prices is None else HoistPrices(*args.hoist_prices)
+    settings = _settings(args)
+    schedule = None
+    if args.level_weighted:
+        depth = settings.setdefault("depth", max(2, 2 * len(stages) - 1))
+        scale_bits = settings.setdefault("scale_bits", 50)
+        schedule = schedule_levels(
+            ChainModel(depth=depth, scale_bits=scale_bits),
+            default_circuit(len(stages)),
+        )
     choice = optimize_hoisted(
         args.slots, shape, stages, layouts=layouts, memory_budget=args.memory_budget,
-        queries=queries, prices=prices, **_settings(args),
+        queries=queries, prices=prices, schedule=schedule, **settings,
     )
     if args.plan_json:
         _print_plan_json(choice.plan, hoisting=True)
@@ -231,6 +241,8 @@ def _joint(argv: list[str]) -> None:
     mode.add_argument("--hoisted", action="store_true", help="price shared rotation decompositions")
     parser.add_argument("--hoist-prices", type=_weights, metavar="K,R,P,H,M",
                         help="key, rotation, precompute, hoisted rotation and mask prices")
+    parser.add_argument("--level-weighted", action="store_true",
+                        help="weight hoisted stage costs by active Q limbs (requires --hoisted)")
     parser.add_argument("--profile", type=Path, help="timing profile JSON for cost-based planning")
     parser.add_argument("--queries", type=int, help="positive number of queries sharing one setup")
     parser.add_argument("--intermediate-budget", type=_budget, help="peak ciphertext coefficient bytes")
@@ -239,6 +251,8 @@ def _joint(argv: list[str]) -> None:
     cost = any(x is not None for x in (args.profile, args.intermediate_budget, args.max_candidates))
     if args.hoist_prices is not None and (not args.hoisted or len(args.hoist_prices) != 5):
         parser.error("--hoist-prices requires --hoisted and five prices")
+    if args.level_weighted and not args.hoisted:
+        parser.error("--level-weighted requires --hoisted")
     if args.fast or args.hoisted:
         if cost:
             parser.error("profile options cannot be combined with --fast or --hoisted")

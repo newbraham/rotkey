@@ -141,7 +141,7 @@ def optimize_fast(
 
 
 def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, depth, scale_bits,
-             ring_dimension, threads, *, replay=False):
+             ring_dimension, threads, *, replay=False, min_depth=None):
     rows, cols = _shape(slots, shape)
     if type(memory_budget) is not int:
         raise TypeError("memory_budget must be an integer number of bytes")
@@ -170,8 +170,11 @@ def _prepare(slots, shape, stages, memory_budget, queries, weights, layouts, dep
         return _estimate_for_keys(slots, width, depth, scale_bits, ring_dimension, threads)
 
     estimate(0)
-    if depth < 2 * len(edges) - 1:
-        raise ValueError("depth must be at least twice the stage count minus one")
+    required_depth = 2 * len(edges) - 1 if min_depth is None else min_depth
+    if depth < required_depth:
+        if min_depth is None:
+            raise ValueError("depth must be at least twice the stage count minus one")
+        raise ValueError(f"depth must be at least {required_depth}")
 
     if replay and layouts is not None:
         layouts = tuple(layouts)

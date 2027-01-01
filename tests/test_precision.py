@@ -438,3 +438,30 @@ class OptimizePrecisionTests(unittest.TestCase):
                 bad = subprocess.run([*base_cmd, *bad_args], capture_output=True, text=True)
                 self.assertEqual(bad.returncode, 2, bad.stderr)
                 self.assertNotIn("Traceback", bad.stderr)
+
+    def test_2d_stencil_cardinal_tree_and_multistage_weighting(self):
+        stride, slots = 16, 256
+        edges_3x3 = [(0, (r * stride + c) % slots) for r in (-1, 0, 1) for c in (-1, 0, 1)]
+        cap4 = _estimate_for_keys(slots, 4, 2, 50, None, 1).rss_bytes
+        res = optimize_precision(
+            slots, (stride, stride), [edges_3x3], layouts=[range(slots)],
+            memory_budget=cap4, max_error=1e-6, scale_bits=50, queries=10, threads=1,
+        )
+        self._verify_choice(res, [edges_3x3], cap4)
+        self.assertEqual(res.selected.plan.keys, (-stride, -1, 1, stride))
+        self.assertEqual(res.selected.plan.operations, 8)
+        self.assertTrue(res.selected.hoisted)
+        self.assertEqual(max(stage_tree_depths(res.selected.plan.stages[0], slots).values()), 2)
+
+        ms_stages = [
+            [(0, 5), (0, 11)],
+            [(0, 1), (0, 2)],
+            [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 8), (0, 10)],
+        ]
+        cap2 = _estimate_for_keys(32, 2, 5, 50, None, 1).rss_bytes
+        ms_res = optimize_precision(
+            32, (1, 32), ms_stages, layouts=[range(32)],
+            memory_budget=cap2, max_error=1e-4, depth=5, scale_bits=50, queries=20, threads=1,
+        )
+        self._verify_choice(ms_res, ms_stages, cap2)
+        self.assertEqual(ms_res.selected.plan.keys, (1, 5))

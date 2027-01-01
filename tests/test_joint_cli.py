@@ -34,6 +34,7 @@ class JointCommandTests(unittest.TestCase):
     def test_hoisted_rejects_conflicting_options(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "hoist.json"
         for args in [("--fast", "--hoisted"), ("--hoisted", "--profile", "x"),
+                     ("--level-weighted",), ("--fast", "--level-weighted"),
                      ("--hoist-prices", "1,1,1,1,1"), ("--hoisted", "--hoist-prices", "1"),
                      ("--hoisted", "--hoist-prices", "1,1,0.25,3/4,1/4"),
                      ("--hoisted", "--hoist-prices", "1,0,1,1,1"), ("--hoisted", "--queries", "0")]:
@@ -42,6 +43,38 @@ class JointCommandTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn("rotkey joint: error:", proc.stderr)
                 self.assertNotIn("Traceback", proc.stderr)
+
+    def test_hoisted_level_weighted_cli_and_plan_json(self):
+        workload = {
+            "shape": [1, 32],
+            "stages": [
+                [[0, 5], [0, 11]],
+                [[0, 1], [0, 2]],
+                [[0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6], [0, 8], [0, 10]],
+            ],
+            "layouts": [list(range(32))],
+        }
+        budget = str(estimate_ckks(plan(32, range(1, 3)), depth=5, threads=1).rss_bytes)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "ms.json")
+            path.write_text(json.dumps(workload), encoding="utf-8")
+            proc = self.run_cli(
+                path, "--hoisted", "--level-weighted", "--depth", "5",
+                "--queries", "20", "--json", slots=32, budget=budget,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["plan"]["keys"], [1, 5])
+
+            exported = self.run_cli(
+                path, "--hoisted", "--level-weighted", "--depth", "5",
+                "--queries", "20", "--plan-json", slots=32, budget=budget,
+            )
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            plan_doc = json.loads(exported.stdout)
+            self.assertEqual(plan_doc["format"], "rotkey.plan")
+            self.assertIs(plan_doc["hoisting"], True)
+            self.assertEqual(plan_doc["keys"], [1, 5])
 
     def test_fast_uses_joint_json_and_accepts_queries_without_a_profile(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "joint.json"
